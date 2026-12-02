@@ -1,0 +1,6 @@
+<Project>
+  <ItemGroup>
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
+    <Compile Include="$(MSBuildThisFileDirectory)../shared/Sqlite.cs" Link="Storage/Sqlite.cs" />
+  </ItemGroup>
+</Project>
