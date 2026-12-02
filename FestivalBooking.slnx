@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/apps/">
+    <Project Path="apps/BookingService/BookingService.csproj" />
+    <Project Path="apps/PaymentService/PaymentService.csproj" />
+  </Folder>
+  <Project Path="tests/FestivalBooking.Tests/FestivalBooking.Tests.csproj" />
+</Solution>

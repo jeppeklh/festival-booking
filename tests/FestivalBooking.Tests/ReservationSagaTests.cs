@@ -1,0 +1,128 @@
+using System.Net;
+using System.Net.Http.Json;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace FestivalBooking.Tests;
+
+public sealed class ReservationSagaTests(ITestOutputHelper output)
+{
+    [Theory]
+    [InlineData(0, 6, "Refunded", "Ny køber", 1)]
+    [InlineData(2, 6, "Confirmed", "Reservationsindehaver", 0)]
+    [InlineData(0, 8, "Refunded", "Ny køber", 1)]
+    [InlineData(2, 8, "Refunded", "Ledig", 1)]
+    public async Task LateConfirmation(int grace, int arrival, string expectedState, string expectedOwner, int refunds)
+    {
+        await using var scenario = await FestivalScenario.Start(grace);
+        var first = await scenario.Reserve("Reservationsindehaver");
+        scenario.Clock.At(4);
+        var firstPayment = await scenario.Charge(first);
+        Assert.False((await scenario.Ledger(firstPayment)).ConfirmationDelivered);
+        scenario.Clock.At(5, 30);
+        var intermediate = await scenario.Status(first);
+        Assert.Equal(grace == 0 ? "Expired" : "AwaitingPayment", intermediate.State);
+        var second = Guid.NewGuid();
+        using var attempt = await scenario.Attempt(second, "Ny køber");
+        Assert.Equal(grace == 0 ? HttpStatusCode.Created : HttpStatusCode.Conflict, attempt.StatusCode);
+        if (attempt.IsSuccessStatusCode)
+            await scenario.Deliver(await scenario.Charge(second));
+
+        scenario.Clock.At(arrival);
+        await scenario.Deliver(firstPayment);
+        await scenario.Deliver(firstPayment);
+        var final = await scenario.Status(first);
+        var ledger = await scenario.Ledger(firstPayment);
+        if (refunds == 1) Assert.Equal("RefundPending", scenario.StatusDuringRefund);
+        Assert.Equal(expectedState, final.State);
+        Assert.Equal(refunds, ledger.RefundCount);
+        Assert.True(ledger.ConfirmationDelivered);
+
+        var owner = "Ledig";
+        if (final.State == "Confirmed") owner = final.Customer;
+        if (attempt.IsSuccessStatusCode)
+        {
+            var secondStatus = await scenario.Status(second);
+            Assert.Equal("Confirmed", secondStatus.State);
+            owner = secondStatus.Customer;
+        }
+        Assert.Equal(expectedOwner, owner);
+        if (owner == "Ledig") await scenario.Reserve("Kontrol af ledighed");
+        var states = new[] { intermediate.State, scenario.StatusDuringRefund, final.State };
+        var trace = string.Join(" → ", states.Where(state => state is not null));
+        output.WriteLine($"Forlængelse {grace} min | svar 12:{arrival:D2} | første kunde {trace} | næste køber HTTP {(int)attempt.StatusCode} | billet: {owner} | refunderinger: {ledger.RefundCount}");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task TimelyPaymentSurvivesDuplicateReplies(int grace)
+    {
+        await using var scenario = await FestivalScenario.Start(grace);
+        var reservation = await scenario.Reserve("Køber");
+        scenario.Clock.At(4);
+        var payment = await scenario.Charge(reservation);
+        Assert.Equal(payment, await scenario.Charge(reservation));
+        await scenario.Deliver(payment);
+        scenario.Clock.At(8);
+        await scenario.Deliver(payment);
+        Assert.Equal("Confirmed", (await scenario.Status(reservation)).State);
+        Assert.Equal(0, (await scenario.Ledger(payment)).RefundCount);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task FinalDeadlineIsExclusiveAndNoReplyLeavesPaymentUnresolved(int grace)
+    {
+        await using var scenario = await FestivalScenario.Start(grace);
+        var first = await scenario.Reserve("Første");
+        scenario.Clock.At(4);
+        var payment = await scenario.Charge(first);
+        scenario.Clock.At(4 + grace, 59);
+        using var before = await scenario.Attempt(Guid.NewGuid(), "Næste");
+        Assert.Equal(HttpStatusCode.Conflict, before.StatusCode);
+        scenario.Clock.At(5 + grace);
+        Assert.Equal("Expired", (await scenario.Status(first)).State);
+        Assert.False((await scenario.Ledger(payment)).ConfirmationDelivered);
+        Assert.Equal(0, (await scenario.Ledger(payment)).RefundCount);
+        await scenario.Reserve("Næste");
+        await scenario.Deliver(payment);
+        Assert.Equal("Refunded", (await scenario.Status(first)).State);
+    }
+
+    [Fact]
+    public async Task ConcurrentCustomersCannotBothReserve()
+    {
+        await using var scenario = await FestivalScenario.Start(0);
+        var ids = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var results = await Task.WhenAll(ids.Select((id, i) => Task.Run(() => scenario.Attempt(id, $"Køber {i}"))));
+        Assert.Single(results, r => r.StatusCode == HttpStatusCode.Created);
+        Assert.Single(results, r => r.StatusCode == HttpStatusCode.Conflict);
+        var winner = Array.FindIndex(results, r => r.IsSuccessStatusCode);
+        Assert.Equal("AwaitingPayment", (await scenario.Status(ids[winner])).State);
+        using var missing = await scenario.Booking.GetAsync($"/reservations/{ids[1 - winner]}");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        foreach (var result in results) result.Dispose();
+    }
+
+    [Fact]
+    public async Task LostRefundReplyCanBeRetriedWithoutAnotherPayout()
+    {
+        await using var scenario = await FestivalScenario.Start(0);
+        var first = await scenario.Reserve("Første");
+        scenario.Clock.At(4);
+        var payment = await scenario.Charge(first);
+        scenario.Clock.At(6);
+        scenario.LoseNextRefundResponse = true;
+        using var failed = await scenario.Payment.PostAsync($"/payments/{payment}/confirmations", null);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.StatusCode);
+        Assert.Equal("RefundPending", (await scenario.Status(first)).State);
+        Assert.Equal(1, (await scenario.Ledger(payment)).RefundCount);
+        await scenario.Deliver(payment);
+        using var repeat = await scenario.Payment.PutAsJsonAsync($"/payments/{payment}/refund", new { reservationId = first });
+        repeat.EnsureSuccessStatusCode();
+        Assert.Equal("Refunded", (await scenario.Status(first)).State);
+        Assert.Equal(1, (await scenario.Ledger(payment)).RefundCount);
+    }
+}
