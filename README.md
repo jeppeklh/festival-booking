@@ -1,37 +1,31 @@
 # FestivalBooking
 
-BookingService reserverer den sidste festivalbillet. PaymentService registrerer en simuleret betaling og giver booking besked over HTTP. De to services kan startes hver for sig og ejer hver sin SQLite-fil, henholdsvis `BookingDatabase.db` og `PaymentDatabase.db`. Casen hedder *De sidste festivalbilletter* i synopsen.
+FestivalBooking håndterer reservation og betaling af festivalbilletter. [BookingService](apps/BookingService) tildeler billetterne, og [PaymentService](apps/PaymentService) registrerer betalinger og refunderinger.
 
-## Kør eksamenscasen
+[Arkitektur](docs/arkitektur.md) · [Testresultater](docs/resultater.md) · [Integrationstest](tests/FestivalBooking.Tests/ReservationSagaTests.cs)
 
-Kør fra repositoryets rod med .NET 10 SDK. Testene starter begge API’er og bruger friske midlertidige databaser. De fire hovedkørsler skriver kundestatus, billetejer og antal faktiske refunderinger i outputtet.
+## Når betalingsbekræftelsen kommer for sent
 
-```sh
-dotnet test FestivalBooking.slnx --logger "console;verbosity=detailed"
-```
+En kunde betaler for den sidste billet inden fristen. Da en ny køber forsøger at reservere den, er fristen udløbet, og BookingService venter stadig på betalingsbekræftelsen. Tabellen viser, hvem der får billetten, når den nye køber kun forsøger én gang.
 
-[Observerede resultater](docs/resultater.md) · [Arkitektur og beslutningsgrundlag](docs/arkitektur.md)
+| Betalingsbekræftelsen kommer | Frigiv billetten ved fristen | Hold billetten i to minutter mere |
+| --- | --- | --- |
+| Ét minut efter fristen | Den nye køber | Den første kunde |
+| Tre minutter efter fristen | Den nye køber | Billetten forbliver ledig |
 
-## Start services separat
+Hvis den første kunde mister billetten, refunderer PaymentService beløbet.
 
-Brug hver sin terminal fra repositoryets rod.
+## Start begge services
 
-```sh
-dotnet run --project apps/BookingService
-```
+Projektet kræver .NET 10 SDK.
 
-```sh
-dotnet run --project apps/PaymentService
-```
+| Service | Kommando |
+| --- | --- |
+| BookingService | `dotnet run --project apps/BookingService` |
+| PaymentService | `dotnet run --project apps/PaymentService` |
 
-Booking lytter som standard på `127.0.0.1:5181`, betaling på `127.0.0.1:5182`. Begge bruger et lokalt, betroet demomiljø. Et træk og en refundering er posteringer i PaymentServices register. Når købet er registreret, leverer en baggrundsopgave betalingsbekræftelsen.
-
-Ved første start er én af to billetter allerede solgt. Eksemplet køber den sidste ledige. Brug samme reservations-ID i begge kald, og hent status igen efter betalingsbekræftelsen.
+## Kør testene
 
 ```sh
-curl -sS -X POST http://127.0.0.1:5181/reservations -H 'Content-Type: application/json' -d '{"reservationId":"558fa1de-db8d-4c7a-bb44-fa19da7ceca0","customer":"Reservationsindehaver"}'
-curl -sS -X POST http://127.0.0.1:5182/payments -H 'Content-Type: application/json' -d '{"reservationId":"558fa1de-db8d-4c7a-bb44-fa19da7ceca0"}'
-curl -sS http://127.0.0.1:5181/reservations/558fa1de-db8d-4c7a-bb44-fa19da7ceca0
+dotnet test FestivalBooking.slnx
 ```
-
-`GraceMinutes=0` frigiver ved femminuttersfristen. `GraceMinutes=2` giver to ekstra minutter. Booking gemmer begge frister ved reservationen. Stien kan vælges med `DatabasePath`. Har du kørt en tidligere lokal udgave, kan du fortsætte med dens eksisterende fil ved at sætte `DatabasePath` til filens fulde sti. Sæt `AutomaticDelivery=false` hos PaymentService for selv at levere eller gentage en registreret betalingsbekræftelse med `POST /payments/{paymentId}/confirmations`. Scenarietestene bruger et styret ur, så hele sammenligningen kan gentages på sekunder.
