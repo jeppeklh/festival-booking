@@ -1,12 +1,12 @@
 using System.Text.Json;
-using Festival.Messaging;
+using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
-namespace BookingService;
+namespace Festival.Messaging;
 
-public sealed class PaymentConsumer(PaymentQueue queue, IServiceScopeFactory scopes, ILogger<PaymentConsumer> logger)
-    : QueueWorker(queue, logger)
+public sealed class MessageConsumer<T>(PaymentQueue queue, Func<T, bool> handle, ILogger<MessageConsumer<T>> logger)
+    : QueueWorker<T>(queue, logger) where T : PaymentMessage
 {
     protected override async Task Run(IChannel channel, CancellationToken ct)
     {
@@ -19,7 +19,7 @@ public sealed class PaymentConsumer(PaymentQueue queue, IServiceScopeFactory sco
         {
             try
             {
-                await Process(channel, delivery.DeliveryTag, delivery.Body, ct);
+                await Process(channel, delivery.DeliveryTag, delivery.BasicProperties.Type, delivery.Body, ct);
             }
             catch (Exception ex)
             {
@@ -27,20 +27,20 @@ public sealed class PaymentConsumer(PaymentQueue queue, IServiceScopeFactory sco
                 stopped.TrySetException(ex);
             }
         };
-        await channel.BasicConsumeAsync(Queue.Name, autoAck: false, consumer: consumer, cancellationToken: ct);
+        await channel.BasicConsumeAsync(Route, autoAck: false, consumer: consumer, cancellationToken: ct);
         await stopped.Task.WaitAsync(ct);
     }
 
-    public async Task Process(IChannel channel, ulong tag, ReadOnlyMemory<byte> body, CancellationToken ct)
+    public async Task Process(IChannel channel, ulong tag, string? type, ReadOnlyMemory<byte> body, CancellationToken ct)
     {
-        PaymentSucceeded? message = null;
+        T? message = null;
         try
         {
-            message = JsonSerializer.Deserialize<PaymentSucceeded>(body.Span);
+            if (type == typeof(T).Name) message = JsonSerializer.Deserialize<T>(body.Span);
         }
         catch (JsonException ex)
         {
-            logger.LogWarning(ex, "Invalid PaymentSucceeded JSON");
+            logger.LogWarning(ex, "Invalid JSON on {Route}", Route);
         }
         if (message is null || message.ReservationId == Guid.Empty || message.PaymentId == Guid.Empty)
         {
@@ -48,12 +48,10 @@ public sealed class PaymentConsumer(PaymentQueue queue, IServiceScopeFactory sco
             return;
         }
 
-        using var scope = scopes.CreateScope();
-        var saga = scope.ServiceProvider.GetRequiredService<ReservationSaga>();
-        var reservation = await saga.ConfirmPayment(message.ReservationId, message.PaymentId, ct);
-        if (reservation is null || reservation.PaymentId != message.PaymentId)
+        if (!handle(message))
         {
-            logger.LogWarning("No matching reservation for payment {PaymentId}", message.PaymentId);
+            logger.LogWarning("Rejected {Type} for reservation {ReservationId}, payment {PaymentId}",
+                type, message.ReservationId, message.PaymentId);
             await channel.BasicRejectAsync(tag, requeue: false, ct);
             return;
         }

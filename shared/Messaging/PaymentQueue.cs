@@ -3,12 +3,16 @@ using RabbitMQ.Client;
 
 namespace Festival.Messaging;
 
-public sealed record PaymentSucceeded(Guid ReservationId, Guid PaymentId);
-
 public sealed class PaymentQueue(IConfiguration configuration)
 {
     public string Name { get; } = configuration["RabbitMQ:Queue"] ?? "festival.booking.payment-succeeded";
-    public string Rejected => Name + ".rejected";
+    public string Route<T>() where T : PaymentMessage
+    {
+        if (typeof(T) == typeof(PaymentSucceeded)) return Name;
+        if (typeof(T) == typeof(RefundPayment)) return Name + ".refund-payment";
+        if (typeof(T) == typeof(PaymentRefunded)) return Name + ".payment-refunded";
+        throw new NotSupportedException(typeof(T).Name);
+    }
 
     public Task<IConnection> Connect(CancellationToken ct)
     {
@@ -20,16 +24,17 @@ public sealed class PaymentQueue(IConfiguration configuration)
         return factory.CreateConnectionAsync(ct);
     }
 
-    public async Task Declare(IChannel channel, CancellationToken ct)
+    public async Task Declare(IChannel channel, string route, CancellationToken ct)
     {
-        await channel.QueueDeclareAsync(Rejected, durable: true, exclusive: false, autoDelete: false,
+        var rejected = route + ".rejected";
+        await channel.QueueDeclareAsync(rejected, durable: true, exclusive: false, autoDelete: false,
             cancellationToken: ct);
         var arguments = new Dictionary<string, object?>
         {
             ["x-dead-letter-exchange"] = "",
-            ["x-dead-letter-routing-key"] = Rejected
+            ["x-dead-letter-routing-key"] = rejected
         };
-        await channel.QueueDeclareAsync(Name, durable: true, exclusive: false, autoDelete: false,
+        await channel.QueueDeclareAsync(route, durable: true, exclusive: false, autoDelete: false,
             arguments: arguments, cancellationToken: ct);
     }
 }

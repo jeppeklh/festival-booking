@@ -18,12 +18,4 @@ public sealed class PaymentsController(PaymentLedger ledger) : ControllerBase
 
     [HttpGet("{id:guid}")]
     public ActionResult<Payment> Get(Guid id) => ledger.Get(id) is { } payment ? Ok(payment) : NotFound();
-
-    [HttpPut("{id:guid}/refund")]
-    public ActionResult<Payment> Refund(Guid id, ReservationReference reference)
-    {
-        var payment = ledger.Refund(id, reference.ReservationId);
-        if (payment is null) return NotFound();
-        return payment.ReservationId == reference.ReservationId ? Ok(payment) : Conflict();
-    }
 }

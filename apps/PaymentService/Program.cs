@@ -17,9 +17,13 @@ public static class Program
         builder.Services.AddControllers();
         builder.Services.AddSingleton<PaymentQueue>();
         builder.Services.AddSingleton<PaymentLedger>();
-        builder.Services.AddSingleton<ConfirmationPublisher>();
-        if (builder.Configuration.GetValue("AutomaticDelivery", true))
-            builder.Services.AddHostedService<ConfirmationWorker>();
+        var publish = builder.Configuration.GetValue("AutomaticDelivery", true);
+        builder.Services.AddPublisher<PaymentSucceeded>(sp => sp.GetRequiredService<PaymentLedger>().PendingDispatch,
+            sp => sp.GetRequiredService<PaymentLedger>().MarkDispatched, publish);
+        builder.Services.AddPublisher<PaymentRefunded>(sp => sp.GetRequiredService<PaymentLedger>().PendingRefundEvents,
+            sp => sp.GetRequiredService<PaymentLedger>().MarkRefundEventDispatched, publish);
+        builder.Services.AddConsumer<RefundPayment>(sp => sp.GetRequiredService<PaymentLedger>().Refund,
+            builder.Configuration.GetValue("AutomaticConsumption", true));
         var app = builder.Build();
         app.Services.GetRequiredService<PaymentLedger>().Initialize();
         app.MapControllers();

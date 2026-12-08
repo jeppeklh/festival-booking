@@ -9,12 +9,13 @@ public sealed record Payment(Guid Id, Guid ReservationId, int AmountOre, int Ref
 public sealed class PaymentLedger(IConfiguration configuration)
 {
     private readonly string path = configuration["DatabasePath"] ?? "PaymentDatabase.db";
+    private RefundOutbox RefundEvents => new(path);
     public const int TicketPriceOre = 50000;
 
     public void Initialize()
     {
         using var db = Sqlite.Open(path);
-        using var cmd = db.Command(null, """
+        using var cmd = db.Command(null, RefundOutbox.Schema + """
             CREATE TABLE IF NOT EXISTS payments (
                 id TEXT PRIMARY KEY, reservation_id TEXT NOT NULL UNIQUE,
                 amount_ore INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
@@ -59,17 +60,25 @@ public sealed class PaymentLedger(IConfiguration configuration)
         return Find(db, null, id);
     }
 
-    public Payment? Refund(Guid id, Guid reservationId)
+    public bool Refund(RefundPayment command)
     {
         using var db = Sqlite.Open(path);
-        using var cmd = db.Command(null, """
-            INSERT INTO refunds(payment_id,amount_ore)
-            SELECT id,amount_ore FROM payments WHERE id=$id AND reservation_id=$reservation
+        using var tx = db.BeginTransaction();
+        var payment = Find(db, tx, command.PaymentId);
+        if (payment is null || payment.ReservationId != command.ReservationId) return false;
+
+        using var insert = db.Command(tx, """
+            INSERT INTO refunds(payment_id,amount_ore) VALUES($id,$amount)
             ON CONFLICT(payment_id) DO NOTHING
-            """, ("$id", id.ToString()), ("$reservation", reservationId.ToString()));
-        cmd.ExecuteNonQuery();
-        return Find(db, null, id);
+            """, ("$id", payment.Id.ToString()), ("$amount", payment.AmountOre));
+        insert.ExecuteNonQuery();
+        RefundOutbox.Enqueue(db, tx, payment.ReservationId, payment.Id);
+        tx.Commit();
+        return true;
     }
+
+    public List<PaymentRefunded> PendingRefundEvents() => RefundEvents.Pending((r, p) => new PaymentRefunded(r, p));
+    public void MarkRefundEventDispatched(Guid id) => RefundEvents.MarkDispatched(id);
 
     public List<PaymentSucceeded> PendingDispatch()
     {

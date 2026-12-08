@@ -13,7 +13,7 @@ En kunde betaler for den sidste billet inden fristen. Da en ny køber forsøger 
 | Ét minut efter fristen | Den nye køber | Den første kunde |
 | Tre minutter efter fristen | Den nye køber | Billetten forbliver ledig |
 
-Hvis den første kunde mister billetten, refunderer PaymentService beløbet. Betalingsbekræftelsen går gennem RabbitMQ. Derfor kan kunden betale, mens BookingService er stoppet, og booking kan behandle købet efter genstart.
+Hvis den første kunde mister billetten, refunderer PaymentService beløbet. Kunden får straks svar fra PaymentService på sit HTTP-kald, når betalingen er registreret. Booking får besked gennem RabbitMQ. Ved udløb sender booking kommandoen `RefundPayment` og kan behandle næste køb. Den første kunde ser `RefundPending`, indtil betaling meddeler `PaymentRefunded`.
 
 ## Start begge services
 

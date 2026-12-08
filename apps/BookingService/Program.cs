@@ -17,15 +17,15 @@ public static class Program
         configure?.Invoke(builder);
         builder.Services.AddControllers().AddJsonOptions(options =>
             options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
-        builder.Services.AddHttpClient("PaymentService", client =>
-            client.BaseAddress = new Uri(builder.Configuration["PaymentServiceUrl"] ?? "http://127.0.0.1:5182"));
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ReservationStore>();
-        builder.Services.AddScoped<ReservationSaga>();
+        builder.Services.AddSingleton<ReservationSaga>();
         builder.Services.AddSingleton<PaymentQueue>();
-        builder.Services.AddSingleton<PaymentConsumer>();
-        if (builder.Configuration.GetValue("AutomaticConsumption", true))
-            builder.Services.AddHostedService(sp => sp.GetRequiredService<PaymentConsumer>());
+        var consume = builder.Configuration.GetValue("AutomaticConsumption", true);
+        builder.Services.AddConsumer<PaymentSucceeded>(sp => sp.GetRequiredService<ReservationSaga>().Handle, consume);
+        builder.Services.AddConsumer<PaymentRefunded>(sp => sp.GetRequiredService<ReservationSaga>().Handle, consume);
+        builder.Services.AddPublisher<RefundPayment>(sp => sp.GetRequiredService<ReservationStore>().PendingRefunds,
+            sp => sp.GetRequiredService<ReservationStore>().MarkRefundDispatched, builder.Configuration.GetValue("AutomaticDelivery", true));
         var app = builder.Build();
         app.Services.GetRequiredService<ReservationStore>().Initialize();
         app.MapControllers();

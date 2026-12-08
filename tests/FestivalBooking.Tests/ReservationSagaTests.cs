@@ -126,22 +126,49 @@ public sealed class ReservationSagaTests(ITestOutputHelper output, BrokerFixture
     }
 
     [Fact]
-    public async Task LostRefundReplyCanBeRetriedWithoutAnotherPayout()
+    public async Task RedeliveredRefundCommandAndDuplicateReceiptDoNotPayTwice()
     {
         await using var scenario = await FestivalScenario.Start(0, broker.Uri);
         var first = await scenario.Reserve("Første");
         scenario.Clock.At(4);
         var payment = await scenario.Charge(first);
         scenario.Clock.At(6);
-        scenario.LoseNextRefundResponse = true;
-        await scenario.Publish(payment);
-        await Assert.ThrowsAsync<HttpRequestException>(() => scenario.ConsumeNext());
+        await scenario.ConfirmCharge(payment);
+        await scenario.DispatchRefund();
+        await scenario.InterruptRefundAfterCommit();
         Assert.Equal("RefundPending", (await scenario.Status(first)).State);
         Assert.Equal(1, (await scenario.Ledger(payment)).RefundCount);
-        await scenario.ConsumeNext(expectRedelivery: true);
-        using var repeat = await scenario.Payment.PutAsJsonAsync($"/payments/{payment}/refund", new { reservationId = first });
-        repeat.EnsureSuccessStatusCode();
+        await scenario.ProcessRefund(redelivered: true);
+        await scenario.DispatchRefundEvent();
+        await scenario.FinishRefund();
+        await scenario.ReplayRefundEvent(new(first, payment));
         Assert.Equal("Refunded", (await scenario.Status(first)).State);
         Assert.Equal(1, (await scenario.Ledger(payment)).RefundCount);
+    }
+
+    [Fact]
+    public async Task AnotherBuyerIsConfirmedWhileFirstRefundWaitsInQueue()
+    {
+        await using var scenario = await FestivalScenario.Start(0, broker.Uri);
+        var first = await scenario.Reserve("Første");
+        scenario.Clock.At(4);
+        var firstPayment = await scenario.Charge(first);
+        scenario.Clock.At(5, 30);
+        var second = await scenario.Reserve("Ny køber");
+        var secondPayment = await scenario.Charge(second);
+        scenario.Clock.At(6);
+        await scenario.ConfirmCharge(firstPayment);
+        await scenario.DispatchRefund();
+        // Leave the refund command in RabbitMQ while booking handles another customer's payment.
+        await scenario.ConfirmCharge(secondPayment);
+        Assert.Equal("Confirmed", (await scenario.Status(second)).State);
+        Assert.Equal("RefundPending", (await scenario.Status(first)).State);
+        Assert.Equal(0, (await scenario.Ledger(firstPayment)).RefundCount);
+
+        await scenario.ProcessRefund();
+        await scenario.DispatchRefundEvent();
+        await scenario.FinishRefund();
+        Assert.Equal("Refunded", (await scenario.Status(first)).State);
+        Assert.Equal(1, (await scenario.Ledger(firstPayment)).RefundCount);
     }
 }

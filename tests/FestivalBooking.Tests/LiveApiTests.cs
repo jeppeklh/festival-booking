@@ -41,7 +41,6 @@ public sealed class LiveApiTests(BrokerFixture broker)
             WebApplication BuildBooking() => BookingService.Program.Build([], b =>
             {
                 Configure(b);
-                b.Configuration["PaymentServiceUrl"] = paymentUrl;
                 b.Configuration["DatabasePath"] = Path.Combine(directory.FullName, "booking.db");
                 b.Services.AddSingleton<TimeProvider>(clock);
             });

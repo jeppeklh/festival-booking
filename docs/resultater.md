@@ -1,6 +1,6 @@
 # Forsøg med reservationssagaen
 
-De 13 testtilfælde bestod med RabbitMQ i Testcontainers og SQLite pr. service. Hvert scenarie begynder med én solgt billet og én ledig plads. En tilbagebetaling er en post i PaymentServices simulerede betalingsregister.
+De 14 testtilfælde bestod med RabbitMQ i Testcontainers og SQLite pr. service. Hvert scenarie begynder med én solgt billet og én ledig plads. En tilbagebetaling er en post i PaymentServices simulerede betalingsregister.
 
 ## Rettidig betaling og forsinket bekræftelse
 
@@ -23,9 +23,13 @@ Ved frigivelse kl. 12.05 reserverede og købte den nye kunde billetten kl. 12.05
 
 [LiveApiTests](../tests/FestivalBooking.Tests/LiveApiTests.cs) startede services på lokale HTTP-porte med deres rigtige workers. Efter reservationen stoppede testen BookingService. Kunden betalte, og PaymentService modtog brokerens publisher confirm. **Mens booking var stoppet, målte testen én ventende besked i RabbitMQ og nul refunderinger hos betaling.** Kl. 12.06 startede en ny BookingService med samme database. Den behandlede beskeden og viste `Refunded`. PaymentService registrerede én tilbagebetaling. I kontrolkørslen med booking online blev reservationen `Confirmed` med nul refunderinger.
 
-## Tabt refusionssvar og genlevering
+## En anden køber får billetten, mens refunderingen venter
 
-Scenarietesten lod PaymentService gennemføre refunderingen og erstattede derefter HTTP-svaret med en fejl. Booking viste `RefundPending`, mens betalingsregistret viste én refundering. Consumeren havde endnu ikke kvitteret. Efter kanalen blev lukket, modtog testen den samme besked igen med RabbitMQs `Redelivered`-flag. Booking endte i `Refunded`. Selv efter et yderligere refusionskald var der én tilbagebetaling. Dette scenarie bruger rigtige brokerkanaler med kontrolleret modtagelse.
+Den første kunde betalte kl. 12.04. Den nye køber reserverede og betalte kl. 12.05.30. Kl. 12.06 behandlede booking den første betaling og sendte `RefundPayment`. Testen lod kommandoen vente i RabbitMQ og leverede den nye købers betalingsbesked. Den nye køber stod nu i `Confirmed`. Den første stod i `RefundPending` med nul refusioner. Da betaling behandlede kommandoen, og booking modtog `PaymentRefunded`, endte den første reservation i `Refunded` med én tilbagebetaling.
+
+## Genleveret kommando og dublet af slutbeskeden
+
+Scenarietesten lod PaymentService gennemføre refunderingen og gemme `PaymentRefunded` i sin outbox. Den lukkede kanalen før ack af `RefundPayment`. Booking viste `RefundPending`, mens betalingsregistret allerede viste én refundering. Kommandoen kom igen med RabbitMQs `Redelivered`-flag. Booking modtog derefter `PaymentRefunded` og skiftede til `Refunded`. Testen publicerede også slutbeskeden igen. Antallet af tilbagebetalinger forblev én.
 
 ## Øvrige kontroller
 
@@ -33,4 +37,4 @@ Scenarietesten lod PaymentService gennemføre refunderingen og erstattede dereft
 - Ved modtagelse inden fristen blev billetten bekræftet under begge regler. En dublet efter fristen ændrede ikke udfaldet.
 - Ét sekund før frigivelsen var pladsen optaget. Præcis ved frigivelsestidspunktet kunne en ny køber reservere. Mens betalingshændelsen manglede, viste booking `Expired`, og PaymentService havde nul refunderinger.
 
-Kørslerne dækker en reservationstimeout og et tabt refusionssvar. Booking blev stoppet og genstartet kontrolleret. Et procesnedbrud mellem brokerens publisher confirm og PaymentServices databaseopdatering samt genstart af selve brokeren er ikke afprøvet.
+Kørslerne dækker en reservationstimeout, en afventende refusionskommando og genlevering før consumerens ack. Booking blev stoppet og genstartet kontrolleret. Et procesnedbrud mellem brokerens publisher confirm og PaymentServices databaseopdatering samt genstart af selve brokeren er ikke afprøvet.

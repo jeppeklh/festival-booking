@@ -1,4 +1,5 @@
 using Festival.Storage;
+using Festival.Messaging;
 using Microsoft.Data.Sqlite;
 
 namespace BookingService;
@@ -11,12 +12,14 @@ public sealed record Reservation(Guid Id, string Customer, ReservationState Stat
 public sealed class ReservationStore
 {
     private readonly string path;
+    private readonly RefundOutbox refundOutbox;
     private readonly TimeProvider clock;
     private readonly int graceMinutes;
 
     public ReservationStore(IConfiguration configuration, TimeProvider clock)
     {
         path = configuration["DatabasePath"] ?? "BookingDatabase.db";
+        refundOutbox = new(path);
         this.clock = clock;
         graceMinutes = configuration.GetValue<int>("GraceMinutes");
         if (graceMinutes is not (0 or 2))
@@ -26,7 +29,8 @@ public sealed class ReservationStore
     public void Initialize()
     {
         using var db = Sqlite.Open(path);
-        using var command = db.Command(null, """
+        using var tx = db.BeginTransaction();
+        using var command = db.Command(tx, RefundOutbox.Schema + """
             CREATE TABLE IF NOT EXISTS reservations (
                 id TEXT PRIMARY KEY, customer TEXT NOT NULL, ticket INTEGER NOT NULL,
                 state TEXT NOT NULL, deadline INTEGER NOT NULL, release_at INTEGER NOT NULL,
@@ -37,6 +41,13 @@ public sealed class ReservationStore
                 ('00000000-0000-0000-0000-000000000001','Prior sale',1,'Confirmed',0,0,NULL);
             """);
         command.ExecuteNonQuery();
+        // Adopt refunds still pending in databases created by the HTTP implementation.
+        using var migrate = db.Command(tx, """
+            INSERT OR IGNORE INTO refund_outbox(payment_id,reservation_id)
+            SELECT payment_id,id FROM reservations WHERE state='RefundPending' AND payment_id IS NOT NULL
+            """);
+        migrate.ExecuteNonQuery();
+        tx.Commit();
     }
 
     // An immediate transaction serializes expiry, reading the holder and assigning the ticket.
@@ -96,16 +107,22 @@ public sealed class ReservationStore
               AND NOT EXISTS (SELECT 1 FROM reservations WHERE payment_id=$payment)
             """, ("$id", reservationId.ToString()), ("$payment", paymentId.ToString()));
         update.ExecuteNonQuery();
-        return Read(db, tx, reservationId);
+        var reservation = Read(db, tx, reservationId);
+        if (reservation is { State: ReservationState.RefundPending } && reservation.PaymentId == paymentId)
+            RefundOutbox.Enqueue(db, tx, reservationId, paymentId);
+        return reservation;
     });
 
-    public void CompleteRefund(Guid id, Guid paymentId)
+    public List<RefundPayment> PendingRefunds() => refundOutbox.Pending((r, p) => new RefundPayment(r, p));
+    public void MarkRefundDispatched(Guid id) => refundOutbox.MarkDispatched(id);
+
+    public bool CompleteRefund(Guid id, Guid paymentId)
     {
         using var db = Sqlite.Open(path);
         using var cmd = db.Command(null, """
             UPDATE reservations SET state='Refunded'
-            WHERE id=$id AND payment_id=$payment AND state='RefundPending'
+            WHERE id=$id AND payment_id=$payment AND state IN ('RefundPending','Refunded')
             """, ("$id", id.ToString()), ("$payment", paymentId.ToString()));
-        cmd.ExecuteNonQuery();
+        return cmd.ExecuteNonQuery() == 1;
     }
 }

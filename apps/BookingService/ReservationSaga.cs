@@ -1,18 +1,12 @@
+using Festival.Messaging;
+
 namespace BookingService;
 
-public sealed class ReservationSaga(ReservationStore store, IHttpClientFactory clients)
+public sealed class ReservationSaga(ReservationStore store)
 {
-    public async Task<Reservation?> ConfirmPayment(Guid id, Guid paymentId, CancellationToken ct)
-    {
-        var reservation = store.ApplyPayment(id, paymentId);
-        if (reservation is not { State: ReservationState.RefundPending } || reservation.PaymentId != paymentId)
-            return reservation;
+    public bool Handle(PaymentSucceeded message) =>
+        store.ApplyPayment(message.ReservationId, message.PaymentId)?.PaymentId == message.PaymentId;
 
-        // A redelivered confirmation resumes the pending refund with the same payment ID.
-        using var client = clients.CreateClient("PaymentService");
-        using var response = await client.PutAsJsonAsync($"payments/{paymentId}/refund", new { reservationId = id }, ct);
-        response.EnsureSuccessStatusCode();
-        store.CompleteRefund(id, paymentId);
-        return store.Get(id);
-    }
+    public bool Handle(PaymentRefunded message) =>
+        store.CompleteRefund(message.ReservationId, message.PaymentId);
 }

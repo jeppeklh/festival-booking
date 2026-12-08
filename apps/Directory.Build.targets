@@ -2,6 +2,7 @@
   <ItemGroup>
     <ProjectReference Include="$(MSBuildThisFileDirectory)../shared/Messaging/Festival.Messaging.csproj" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
+    <Compile Include="$(MSBuildThisFileDirectory)../shared/RefundOutbox.cs" Link="Storage/RefundOutbox.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../shared/Sqlite.cs" Link="Storage/Sqlite.cs" />
   </ItemGroup>
 </Project>
