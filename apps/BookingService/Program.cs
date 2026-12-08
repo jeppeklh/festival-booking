@@ -1,3 +1,4 @@
+using Festival.Messaging;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace BookingService;
@@ -21,6 +22,10 @@ public static class Program
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ReservationStore>();
         builder.Services.AddScoped<ReservationSaga>();
+        builder.Services.AddSingleton<PaymentQueue>();
+        builder.Services.AddSingleton<PaymentConsumer>();
+        if (builder.Configuration.GetValue("AutomaticConsumption", true))
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<PaymentConsumer>());
         var app = builder.Build();
         app.Services.GetRequiredService<ReservationStore>().Initialize();
         app.MapControllers();

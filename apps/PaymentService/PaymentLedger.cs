@@ -1,9 +1,10 @@
+using Festival.Messaging;
 using Festival.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace PaymentService;
 
-public sealed record Payment(Guid Id, Guid ReservationId, int AmountOre, int RefundCount, bool ConfirmationDelivered);
+public sealed record Payment(Guid Id, Guid ReservationId, int AmountOre, int RefundCount, bool ConfirmationDispatched);
 
 public sealed class PaymentLedger(IConfiguration configuration)
 {
@@ -70,17 +71,18 @@ public sealed class PaymentLedger(IConfiguration configuration)
         return Find(db, null, id);
     }
 
-    public List<Guid> Undelivered()
+    public List<PaymentSucceeded> PendingDispatch()
     {
         using var db = Sqlite.Open(path);
-        using var cmd = db.Command(null, "SELECT id FROM payments WHERE delivered=0 ORDER BY rowid");
+        using var cmd = db.Command(null, "SELECT reservation_id, id FROM payments WHERE delivered=0 ORDER BY rowid LIMIT 100");
         using var reader = cmd.ExecuteReader();
-        var ids = new List<Guid>();
-        while (reader.Read()) ids.Add(Guid.Parse(reader.GetString(0)));
-        return ids;
+        var payments = new List<PaymentSucceeded>();
+        while (reader.Read())
+            payments.Add(new(Guid.Parse(reader.GetString(0)), Guid.Parse(reader.GetString(1))));
+        return payments;
     }
 
-    public void MarkDelivered(Guid id)
+    public void MarkDispatched(Guid id)
     {
         using var db = Sqlite.Open(path);
         using var cmd = db.Command(null, "UPDATE payments SET delivered=1 WHERE id=$id", ("$id", id.ToString()));

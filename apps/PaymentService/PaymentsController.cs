@@ -6,7 +6,7 @@ public sealed record ReservationReference(Guid ReservationId);
 
 [ApiController]
 [Route("payments")]
-public sealed class PaymentsController(PaymentLedger ledger, ConfirmationDelivery delivery) : ControllerBase
+public sealed class PaymentsController(PaymentLedger ledger) : ControllerBase
 {
     [HttpPost]
     public ActionResult<Payment> Charge(ReservationReference reference)
@@ -25,22 +25,5 @@ public sealed class PaymentsController(PaymentLedger ledger, ConfirmationDeliver
         var payment = ledger.Refund(id, reference.ReservationId);
         if (payment is null) return NotFound();
         return payment.ReservationId == reference.ReservationId ? Ok(payment) : Conflict();
-    }
-
-    [HttpPost("{id:guid}/confirmations")]
-    public async Task<IActionResult> Deliver(Guid id, CancellationToken ct)
-    {
-        try
-        {
-            return await delivery.Send(id, ct) ? NoContent() : NotFound();
-        }
-        catch (HttpRequestException)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable);
-        }
     }
 }

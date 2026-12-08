@@ -4,4 +4,5 @@
     <Project Path="apps/PaymentService/PaymentService.csproj" />
   </Folder>
   <Project Path="tests/FestivalBooking.Tests/FestivalBooking.Tests.csproj" />
+  <Project Path="shared/Messaging/Festival.Messaging.csproj" />
 </Solution>

@@ -1,3 +1,5 @@
+using Festival.Messaging;
+using RabbitMQ.Client;
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Builder;
@@ -9,7 +11,7 @@ using Xunit;
 namespace FestivalBooking.Tests;
 
 internal sealed record BookingView(Guid Id, string Customer, string State);
-internal sealed record PaymentView(Guid Id, int AmountOre, int RefundCount, bool ConfirmationDelivered);
+internal sealed record PaymentView(Guid Id, int AmountOre, int RefundCount, bool ConfirmationDispatched);
 
 internal sealed class ScenarioClock : TimeProvider
 {
@@ -30,13 +32,21 @@ internal sealed class FestivalScenario : IAsyncDisposable
     public bool LoseNextRefundResponse { get; set; }
     public string? StatusDuringRefund { get; private set; }
 
-    private FestivalScenario(int grace)
+    private readonly string queueName = "festival.test." + Guid.NewGuid().ToString("N");
+    private PaymentQueue Queue => payment.Services.GetRequiredService<PaymentQueue>();
+    private IConnection broker = null!;
+    private IChannel publisherChannel = null!;
+
+    private FestivalScenario(int grace, string brokerUri)
     {
         booking = BookingService.Program.Build([], b =>
         {
             b.WebHost.UseTestServer();
             b.Logging.ClearProviders();
+            b.Configuration["RabbitMQ:Uri"] = brokerUri;
+            b.Configuration["RabbitMQ:Queue"] = queueName;
             b.Services.AddSingleton<TimeProvider>(Clock);
+            b.Configuration["AutomaticConsumption"] = "false";
             b.Configuration["GraceMinutes"] = grace.ToString();
             b.Configuration["DatabasePath"] = Path.Combine(directory.FullName, "BookingDatabase.db");
             b.Services.AddHttpClient("PaymentService").ConfigurePrimaryHttpMessageHandler(
@@ -46,10 +56,10 @@ internal sealed class FestivalScenario : IAsyncDisposable
         {
             b.WebHost.UseTestServer();
             b.Logging.ClearProviders();
+            b.Configuration["RabbitMQ:Uri"] = brokerUri;
+            b.Configuration["RabbitMQ:Queue"] = queueName;
             b.Configuration["DatabasePath"] = Path.Combine(directory.FullName, "PaymentDatabase.db");
             b.Configuration["AutomaticDelivery"] = "false";
-            b.Services.AddHttpClient("BookingService").ConfigurePrimaryHttpMessageHandler(
-                () => booking.GetTestServer().CreateHandler());
         });
     }
 
@@ -67,13 +77,16 @@ internal sealed class FestivalScenario : IAsyncDisposable
         }
     }
 
-    public static async Task<FestivalScenario> Start(int grace)
+    public static async Task<FestivalScenario> Start(int grace, string brokerUri)
     {
-        var scenario = new FestivalScenario(grace);
+        var scenario = new FestivalScenario(grace, brokerUri);
         await scenario.booking.StartAsync();
         await scenario.payment.StartAsync();
         scenario.Booking = scenario.booking.GetTestClient();
         scenario.Payment = scenario.payment.GetTestClient();
+        scenario.broker = await scenario.Queue.Connect(default);
+        scenario.publisherChannel = await scenario.broker.CreateChannelAsync(PaymentService.ConfirmationPublisher.ConfirmedChannel);
+        await scenario.Queue.Declare(scenario.publisherChannel, default);
         return scenario;
     }
 
@@ -100,8 +113,32 @@ internal sealed class FestivalScenario : IAsyncDisposable
 
     public async Task Deliver(Guid paymentId)
     {
-        using var response = await Payment.PostAsync($"/payments/{paymentId}/confirmations", null);
-        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        await Publish(paymentId);
+        await ConsumeNext();
+    }
+
+    public async Task Publish(Guid paymentId)
+    {
+        var ledger = payment.Services.GetRequiredService<PaymentService.PaymentLedger>();
+        var record = ledger.Get(paymentId)!;
+        var publisher = payment.Services.GetRequiredService<PaymentService.ConfirmationPublisher>();
+        await publisher.Publish(publisherChannel, new(record.ReservationId, paymentId), default);
+    }
+
+    public async Task ConsumeNext(bool expectRedelivery = false)
+    {
+        // Closing this channel after a failed handler returns its unacked delivery to the broker.
+        await using var channel = await broker.CreateChannelAsync();
+        BasicGetResult? delivery = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (delivery is null)
+        {
+            delivery = await channel.BasicGetAsync(Queue.Name, autoAck: false, timeout.Token);
+            if (delivery is null) await Task.Delay(20, timeout.Token);
+        }
+        Assert.Equal(expectRedelivery, delivery.Redelivered);
+        var consumer = booking.Services.GetRequiredService<BookingService.PaymentConsumer>();
+        await consumer.Process(channel, delivery.DeliveryTag, delivery.Body, timeout.Token);
     }
 
     public async Task<PaymentView> Ledger(Guid id) =>
@@ -109,6 +146,8 @@ internal sealed class FestivalScenario : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        await publisherChannel.DisposeAsync();
+        await broker.DisposeAsync();
         Booking.Dispose();
         Payment.Dispose();
         await booking.DisposeAsync();
