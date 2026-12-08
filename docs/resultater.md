@@ -1,22 +1,36 @@
-# Observerede resultater
+# Forsøg med reservationssagaen
 
-I hovedforløbet blev første reservation oprettet kl. 12.00 og den simulerede betaling registreret kl. 12.04. Den nye køber forsøgte én gang kl. 12.05.30 og betalte straks ved succes. Hver række starter med én tidligere solgt billet og én ledig. Betalingsbekræftelsen blev leveret to gange i alle fire kørsler.
+De 13 testtilfælde bestod med RabbitMQ i Testcontainers og SQLite pr. service. Hvert scenarie begynder med én solgt billet og én ledig plads. En tilbagebetaling er en post i PaymentServices simulerede betalingsregister.
 
-| Frigivelse | Første svar | Første kundes status ved næste købers forsøg → under refundering → til sidst | Ny købers reservation | Sidste billet | Fuld refundering af første betaling |
+## Rettidig betaling og forsinket bekræftelse
+
+Den første kunde reserverede kl. 12.00 og betalte kl. 12.04. Den næste køber gjorde ét forsøg kl. 12.05.30 og betalte ved succes. I de fire [scenarietest](../tests/FestivalBooking.Tests/ReservationSagaTests.cs) styrede testen BookingServices ur og levering gennem RabbitMQ. Den første betalingshændelse blev publiceret og behandlet to gange.
+
+| Frigivelse | Booking behandler første betaling | Første kundes slutstatus | Ny købers reservation | Sidste billet | Refunderinger af første betaling |
 | --- | --- | --- | --- | --- | --- |
-| 12.05 | 12.06 | Expired → RefundPending → Refunded | 201, købet bekræftet | Ny køber | 1 |
-| 12.07 | 12.06 | AwaitingPayment → Confirmed | 409, optaget | Reservationsindehaver | 0 |
-| 12.05 | 12.08 | Expired → RefundPending → Refunded | 201, købet bekræftet | Ny køber | 1 |
-| 12.07 | 12.08 | AwaitingPayment → RefundPending → Refunded | 409, optaget | Ledig | 1 |
+| 12.05 | 12.06 | Refunded | 201 | Ny køber | 1 |
+| 12.07 | 12.06 | Confirmed | 409 | Første kunde | 0 |
+| 12.05 | 12.08 | Refunded | 201 | Ny køber | 1 |
+| 12.07 | 12.08 | Refunded | 409 | Ledig | 1 |
 
-Sidste række blev kontrolleret med et nyt reservationsforsøg efter aflæsning af sluttilstanden. Det lykkedes. Antallet af tilbagebetalinger kommer fra faktiske rækker i PaymentServices refunderingstabel. Kundestatus blev læst gennem BookingServices API.
+I sidste række fik en kontrolkunde lov at reservere pladsen bagefter. En forlængelse kan dermed både redde den første kundes køb og efterlade en usolgt billet. De faste klokkeslæt siger intet om hyppigheden i drift.
 
-## Kontrolforsøg
+## Selve betalingen gennemføres efter udløb
 
-- Ved rettidig betaling fik reservationsindehaveren billetten under begge regler. Gentaget træk for samme reservation gav samme betalings-ID. En gentaget bekræftelse efter fristen ændrede ikke købet.
-- Ved to konkurrerende forespørgsler blev én accepteret og én afvist. Kun den accepterede reservation kunne efterfølgende læses.
-- Ét sekund før den gældende frist var pladsen optaget. Præcis ved fristen kunne en ny køber reservere. Mens svaret manglede, viste booking udløb, og betaling havde registreret nul refunderinger.
-- Ved tab af kvitteringen for en gennemført refundering viste booking `RefundPending`, mens betaling allerede havde én tilbagebetaling. Genlevering af bekræftelsen afsluttede sagaen. En yderligere refusionsanmodning efterlod stadig kun én tilbagebetaling.
-- Ved almindelig, automatisk levering mellem to lokale Kestrel-servere endte købet i `Confirmed`. De kontrollerede fejlforløb brugte de samme controllere i ASP.NET Core TestServer og særskilte SQLite-filer.
+Ved frigivelse kl. 12.05 reserverede og købte den nye kunde billetten kl. 12.05.30. Den første reservation viste `Expired`, inden den første kunde betalte kl. 12.06. Trods to leveringer af betalingshændelsen beholdt den nye køber sin bekræftede billet. Den første kunde endte i `Refunded` med én tilbagebetaling.
 
-**11 beståede testtilfælde.** Se [scenarietestene](../tests/FestivalBooking.Tests/ReservationSagaTests.cs), [testen over lokale HTTP-servere](../tests/FestivalBooking.Tests/LiveApiTests.cs) og [kørekommandoen](../README.md). De valgte tidspunkter isolerer konsekvensen af udløbsreglen. De måler ikke en virkelig betalingsudbyders svartider eller sandsynligheden for, at en afvist køber vender tilbage.
+## Booking er stoppet, mens betaling publicerer
+
+[LiveApiTests](../tests/FestivalBooking.Tests/LiveApiTests.cs) startede services på lokale HTTP-porte med deres rigtige workers. Efter reservationen stoppede testen BookingService. Kunden betalte, og PaymentService modtog brokerens publisher confirm. **Mens booking var stoppet, målte testen én ventende besked i RabbitMQ og nul refunderinger hos betaling.** Kl. 12.06 startede en ny BookingService med samme database. Den behandlede beskeden og viste `Refunded`. PaymentService registrerede én tilbagebetaling. I kontrolkørslen med booking online blev reservationen `Confirmed` med nul refunderinger.
+
+## Tabt refusionssvar og genlevering
+
+Scenarietesten lod PaymentService gennemføre refunderingen og erstattede derefter HTTP-svaret med en fejl. Booking viste `RefundPending`, mens betalingsregistret viste én refundering. Consumeren havde endnu ikke kvitteret. Efter kanalen blev lukket, modtog testen den samme besked igen med RabbitMQs `Redelivered`-flag. Booking endte i `Refunded`. Selv efter et yderligere refusionskald var der én tilbagebetaling. Dette scenarie bruger rigtige brokerkanaler med kontrolleret modtagelse.
+
+## Øvrige kontroller
+
+- To konkurrerende reservationsforsøg gav én oprettelse og ét afslag.
+- Ved modtagelse inden fristen blev billetten bekræftet under begge regler. En dublet efter fristen ændrede ikke udfaldet.
+- Ét sekund før frigivelsen var pladsen optaget. Præcis ved frigivelsestidspunktet kunne en ny køber reservere. Mens betalingshændelsen manglede, viste booking `Expired`, og PaymentService havde nul refunderinger.
+
+Kørslerne dækker en reservationstimeout og et tabt refusionssvar. Booking blev stoppet og genstartet kontrolleret. Et procesnedbrud mellem brokerens publisher confirm og PaymentServices databaseopdatering samt genstart af selve brokeren er ikke afprøvet.

@@ -10,12 +10,14 @@ flowchart LR
     subgraph FestivalBooking
         Booking[BookingService · ASP.NET Core Web API]
         Payments[PaymentService · ASP.NET Core Web API]
+        Broker[RabbitMQ · durable queue]
         Bdb[(BookingDatabase · SQLite)]
         Pdb[(PaymentDatabase · SQLite)]
     end
     Customer -->|HTTP · reservér og læs status| Booking
     Customer -->|HTTP · betal| Payments
-    Payments -->|HTTP · betalingsbekræftelse| Booking
+    Payments -->|AMQP · PaymentSucceeded| Broker
+    Broker -->|AMQP · PaymentSucceeded| Booking
     Booking -->|HTTP · anmod om refundering| Payments
     Booking -->|lokal transaktion| Bdb
     Payments -->|lokal transaktion| Pdb
@@ -32,16 +34,20 @@ flowchart LR
 
 ## Levering og genoptagelse
 
-Betaling og leveringsstatus gemmes sammen hos PaymentService. En baggrundsopgave leverer ubekræftede betalingsposter som HTTP-beskeder. Først når booking svarer med succes, markeres beskeden leveret. Ved en midlertidig HTTP-fejl kan den samme bekræftelse derfor komme igen. Booking accepterer gentagelser for samme reservation og betalings-ID.
+[Betalingsposten](../apps/PaymentService/PaymentLedger.cs) fungerer som en **transactional outbox** til denne ene hændelsestype. Det lokale træk og markeringen for afventende afsendelse ligger i samme SQLite-række. En [baggrundsopgave](../apps/PaymentService/ConfirmationPublisher.cs) publicerer en persistent `PaymentSucceeded` med reservations-ID og betalings-ID. Publisheren opretter den holdbare kø, også når booking er stoppet. Den bruger mandatory routing og **publisher confirms** og markerer først betalingen som afsendt efter brokerens kvittering. Hvis forbindelsen afbrydes inden markeringen, kan den samme hændelse blive publiceret igen.
 
-Et eksempel er en tabt kvittering efter en vellykket refundering. Booking viser da `RefundPending`, mens PaymentService allerede har tilbagebetalt beløbet. Næste levering af betalingsbekræftelsen gentager refusionsanmodningen. PaymentService genkender betalings-ID’et, og booking kan vise `Refunded`. [Scenarietesten](../tests/FestivalBooking.Tests/ReservationSagaTests.cs) kontrollerer begge services i dette mellemtrin. Genstart midt i dette forløb er ikke afprøvet.
+[BookingServices consumer](../apps/BookingService/PaymentConsumer.cs) bruger manuel **acknowledgement**. Den kvitterer først efter, at sagaen har gemt billetbekræftelsen eller afsluttet refunderingen. Hvis refunderingen lykkes, men HTTP-svaret går tabt, har betaling én refusionspost, mens booking står i `RefundPending`. Consumerens kanal lukkes ved behandlingsfejl, og den ukvitterede besked kan genleveres. Ved næste forsøg bruger sagaen samme betalings-ID. Databasens primærnøgle sikrer én økonomisk effekt. Ugyldig JSON, manglende ID eller en bekræftelse uden en matchende reservation afvises til køen med suffikset `.rejected`.
+
+**Tidsmæssig kobling.** Betalingen kan gennemføres, mens booking er stoppet, og brokeren kan kvittere, før booking starter igen. En HTTP-refundering kræver stadig, at PaymentService er tilgængelig. Booking vurderer reservationen på behandlingstidspunktet. Hændelsen indeholder ingen betalingstid, så en femminutters betalingsfrist kan ikke efterprøves ud fra hændelsen. I forsøget er betalingstidspunktet kendt fra den styrede rækkefølge.
+
+**Status og ældre databaser.** HTTP-feltet `confirmationDispatched` angiver, at PaymentService har afsluttet afsendelsen. Den tidligere SQLite-kolonne `delivered` genbruges. En post, der allerede er leveret til booking med den tidligere HTTP-transport, er færdig. En gammel uafsendt betaling publiceres i RabbitMQ. Kundens billetstatus skal læses hos BookingService.
 
 ## Hvilke alternativer blev overvejet?
 
 - **Koreografi.** Betaling kunne reagere på en hændelse om reservationsudløb. Så skulle den sammenholde udløb og betaling for at beslutte, om en refundering er nødvendig. Med orkestrering kan udløbsreglen og årsagen til kundestatus findes hos booking. En stoppet koordinator forsinker til gengæld afklaringen.
-- **RabbitMQ.** En broker er relevant, når transportens persistens, genlevering og acknowledgement skal undersøges. Et senere HTTP-kald er tilstrækkeligt til at adskille trækket fra bookings beslutning og placere leveringen præcist på begge sider af fristen.
+- **Direkte HTTP.** Den tidligere løsning lod PaymentService holde en bekræftelse tilbage og prøve et HTTP-kald igen. RabbitMQ gør det muligt at overdrage beskeden til køen, mens booking er stoppet. Det kræver drift af en broker og håndtering af dubletter. En skalering til flere consumers er ikke målt. Klientkald, statusopslag og det idempotente refusionskald bruger fortsat HTTP.
 - **Intern struktur.** Fra uge 36–38 og Bizcords Channel Service kommer dataejerskab og opdelingen mellem HTTP-controller, behandling af købet og lokal lagring. Fra uge 46’s `UploadCoordinator.Receive` kommer princippet om kun at gennemføre den overgang, den gemte tilstand tillader. Festivalens koordinator bor sammen med reservationsreglerne i BookingService.
-- **Testgrænse.** TestServer-kørslerne bruger de rigtige controllere, HTTP-kontrakter og SQLite-filer med kontrolleret tid og levering. En særskilt test starter to Kestrel-servere på lokale porte og afprøver den automatiske levering. Applikationerne er beregnet til lokal demonstration med betroede kald. En rigtig betalingsudbyder, godkendelse af tjenestekald og drift under vedvarende fejl ligger uden for casen.
+- **Testgrænse.** Scenarietestene bruger en rigtig RabbitMQ-container, de to API’er i TestServer og særskilte SQLite-filer. Testen styrer ur og levering, så hver grænse kan reproduceres. To kørsler med Kestrel bruger de automatiske workers, herunder en kørsel med stoppet og genstartet BookingService. Betalingen er simuleret. Drift under vedvarende fejl og nedbrud i selve brokeren er ikke afprøvet.
 
 Se [resultaterne](resultater.md) for sammenligningen af de to udløbsregler og deres konsekvenser for begge købere.
 
