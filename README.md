@@ -15,36 +15,54 @@ En kunde betaler for den sidste billet inden fristen. Da en ny køber forsøger 
 
 Hvis den første kunde mister billetten, refunderer PaymentService beløbet. Kunden får straks svar fra PaymentService på sit HTTP-kald, når betalingen er registreret. Booking får besked gennem RabbitMQ. Ved udløb sender booking kommandoen `RefundPayment` og kan behandle næste køb. Den første kunde ser `RefundPending`, indtil betaling meddeler `PaymentRefunded`.
 
-## Start begge services
+## Start demoen
 
-Projektet kræver .NET 10 SDK og Docker med Compose. Start RabbitMQ, og kør derefter hver service fra projektets rod i sin egen terminal.
+Kør kommandoen fra projektets rod med Docker og Compose installeret:
 
-| Service | Kommando |
-| --- | --- |
-| RabbitMQ | `docker compose up -d rabbitmq` |
-| BookingService | `dotnet run --project apps/BookingService` |
-| PaymentService | `dotnet run --project apps/PaymentService` |
+```sh
+docker compose up --build -d
+```
 
-Booking bruger port 5181, betaling port 5182 og RabbitMQ port 5672. Standardfristen er fem minutter. Start booking med `GraceMinutes=2 dotnet run --project apps/BookingService` for at afprøve reglen med to ekstra minutter.
+| Service | Lokal adresse | Formål |
+| --- | --- | --- |
+| BookingService | `http://localhost:5181` | Reservér billetten og læs kundens status |
+| PaymentService | `http://localhost:5182` | Betal og se, om betalingen er refunderet |
+| RabbitMQ | [Management](http://localhost:15672) | Se beskederne i køerne. Log ind med `festival` som både brugernavn og adgangskode |
+
+Som standard frigiver booking pladsen efter fem minutter. Start demoen med `GraceMinutes=2 docker compose up --build -d` for at give to minutter ekstra ved nye reservationer.
+
+Stop demoen med `docker compose down`. De to SQLite-databaser og RabbitMQ har hver sit navngivne volume, så køb og ventende beskeder bevares til næste start.
+
+<details>
+<summary>Kør API’erne lokalt under udvikling</summary>
+
+Med .NET 10 SDK kan du starte RabbitMQ med `docker compose up -d rabbitmq` og køre de to API’er i hver sin terminal:
+
+```sh
+dotnet run --project apps/BookingService
+dotnet run --project apps/PaymentService
+```
+
+Stop først eventuelle Compose-udgaver af API’erne med `docker compose stop booking payment`, så port 5181 og 5182 er ledige.
+
+</details>
 
 ## Kør testene
+
+Testene kræver .NET 10 SDK og Docker.
 
 ```sh
 dotnet test FestivalBooking.slnx
 ```
 
-Testcontainers starter en isoleret RabbitMQ-container. Hvert forsøg får sin egen kø og friske databaser.
+Testcontainers starter selv en isoleret RabbitMQ-container. Hvert forsøg får sin egen kø og friske databaser.
 
 <details>
 <summary>Se en betalingsbekræftelse vente i RabbitMQ</summary>
 
 1. Reservér pladsen med `POST /reservations` hos booking. Send fx `{"reservationId":"3720601f-71e2-4595-9f48-76321bb19ee3","customer":"Køber 1"}`. Brug en ledig plads og et nyt reservations-ID ved et nyt forsøg.
-2. Stop BookingService. Kald `POST /payments` hos betaling med samme `reservationId`. Svaret indeholder betalingens `id`.
+2. Stop booking med `docker compose stop booking`. Kald `POST /payments` hos betaling med samme `reservationId`. Svaret indeholder betalingens `id`.
 3. Læs `GET /payments/{id}` hos betaling. Når `confirmationDispatched` er sand, har brokeren kvitteret. I [RabbitMQ Management](http://127.0.0.1:15672) viser køen `festival.booking.payment-succeeded` nu en ventende besked. Brugernavn og adgangskode er begge `festival` i dette lokale eksempel.
-4. Start BookingService med den samme database. Læs `GET /reservations/{reservationId}`. Før frigivelsesfristen bliver status `Confirmed`. Efter fristen refunderes betalingen, og status ender på `Refunded`. Feltet `refundCount` hos PaymentService viser antallet af simulerede tilbagebetalinger.
-
-Stop brokeren med `docker compose down`. Det navngivne datavolumen bevarer køen.
-
-Begge services kan bruge en anden broker via `RabbitMQ__Uri`.
+4. Genskab booking med `docker compose up -d --no-deps --force-recreate booking`. Den nye container åbner samme reservationsdatabase. Læs `GET /reservations/{reservationId}`. Før frigivelsesfristen bliver status `Confirmed`. Efter fristen refunderes betalingen, og status ender på `Refunded`. Feltet `refundCount` hos PaymentService viser antallet af simulerede tilbagebetalinger.
 
 </details>
