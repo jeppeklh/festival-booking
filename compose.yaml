@@ -10,5 +10,46 @@ services:
       - "127.0.0.1:15672:15672"
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  booking:
+    build:
+      context: .
+      target: booking
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      Urls: http://0.0.0.0:8080
+      RabbitMQ__Uri: amqp://festival:festival@rabbitmq:5672
+      DatabasePath: /data/BookingDatabase.db
+      GraceMinutes: ${GraceMinutes:-0}
+    ports:
+      - "127.0.0.1:5181:8080"
+    volumes:
+      - booking-data:/data
+
+  payment:
+    build:
+      context: .
+      target: payment
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      Urls: http://0.0.0.0:8080
+      RabbitMQ__Uri: amqp://festival:festival@rabbitmq:5672
+      DatabasePath: /data/PaymentDatabase.db
+    ports:
+      - "127.0.0.1:5182:8080"
+    volumes:
+      - payment-data:/data
+
 volumes:
   rabbitmq-data:
+  booking-data:
+  payment-data:

@@ -1,0 +1,9 @@
+.git/
+**/bin/
+**/obj/
+**/*.db
+**/*.db-*
+tests/
+docs/
+artifacts/
+TestResults/
