@@ -1,4 +1,9 @@
+using BookingService.Messaging;
+using BookingService.Persistence;
+using BookingService.Services;
 using Festival.Messaging;
+using Festival.Storage;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace BookingService;
@@ -18,16 +23,22 @@ public static class Program
         builder.Services.AddControllers().AddJsonOptions(options =>
             options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
         builder.Services.TryAddSingleton(TimeProvider.System);
-        builder.Services.AddSingleton<ReservationStore>();
-        builder.Services.AddSingleton<ReservationSaga>();
+        var connection = FestivalDbContext.ConnectionString(builder.Configuration["DatabasePath"] ?? "BookingDatabase.db");
+        builder.Services.AddDbContext<BookingDbContext>(options => options.UseSqlite(connection)
+            .UseSeeding((context, _) => ((BookingDbContext)context).SeedAndRecoverRefunds()));
+        builder.Services.AddSingleton(new ReservationPolicy(builder.Configuration.GetValue<int>("GraceMinutes")));
+        builder.Services.AddScoped<ReservationRepository>();
+        builder.Services.AddScoped<ReservationService>();
+        builder.Services.AddScoped<ReservationSaga>();
         builder.Services.AddSingleton<PaymentQueue>();
         var consume = builder.Configuration.GetValue("AutomaticConsumption", true);
         builder.Services.AddConsumer<PaymentSucceeded>((sp, message) => sp.GetRequiredService<ReservationSaga>().Handle(message), consume);
         builder.Services.AddConsumer<PaymentRefunded>((sp, message) => sp.GetRequiredService<ReservationSaga>().Handle(message), consume);
-        builder.Services.AddPublisher<RefundPayment>(sp => sp.GetRequiredService<ReservationStore>().PendingRefunds(),
-            (sp, id) => sp.GetRequiredService<ReservationStore>().MarkRefundDispatched(id), builder.Configuration.GetValue("AutomaticDelivery", true));
+        builder.Services.AddPublisher<RefundPayment>(sp => sp.GetRequiredService<ReservationRepository>().PendingRefunds(),
+            (sp, id) => sp.GetRequiredService<ReservationRepository>().MarkRefundDispatched(id), builder.Configuration.GetValue("AutomaticDelivery", true));
         var app = builder.Build();
-        app.Services.GetRequiredService<ReservationStore>().Initialize();
+        using (var scope = app.Services.CreateScope())
+            scope.ServiceProvider.GetRequiredService<BookingDbContext>().Database.Migrate();
         app.MapControllers();
         return app;
     }
