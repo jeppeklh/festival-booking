@@ -11,7 +11,7 @@ using Xunit;
 namespace FestivalBooking.Tests;
 
 internal sealed record BookingView(Guid Id, string Customer, string State);
-internal sealed record PaymentView(Guid Id, int AmountOre, int RefundCount, bool ConfirmationDispatched);
+internal sealed record PaymentView(Guid Id, Guid ReservationId, int AmountOre, int RefundCount, bool ConfirmationDispatched);
 
 internal sealed class ScenarioClock : TimeProvider
 {
@@ -101,7 +101,7 @@ internal sealed class FestivalScenario : IAsyncDisposable
     public async Task Deliver(Guid paymentId)
     {
         await ConfirmCharge(paymentId);
-        var paymentRecord = payment.Services.GetRequiredService<PaymentService.PaymentLedger>().Get(paymentId)!;
+        var paymentRecord = await Ledger(paymentId);
         if ((await Status(paymentRecord.ReservationId)).State != "RefundPending") return;
         StatusDuringRefund = "RefundPending";
         await DispatchRefund();
@@ -112,7 +112,7 @@ internal sealed class FestivalScenario : IAsyncDisposable
 
     public async Task ConfirmCharge(Guid paymentId)
     {
-        var record = payment.Services.GetRequiredService<PaymentService.PaymentLedger>().Get(paymentId)!;
+        var record = await Ledger(paymentId);
         await payment.Services.GetRequiredService<OutboxPublisher<PaymentSucceeded>>()
             .Publish(publisherChannel, new(record.ReservationId, paymentId), default);
         await Consume<PaymentSucceeded>(booking);
@@ -133,7 +133,8 @@ internal sealed class FestivalScenario : IAsyncDisposable
         await using var channel = await broker.CreateChannelAsync();
         var delivery = await Receive<RefundPayment>(channel);
         var command = System.Text.Json.JsonSerializer.Deserialize<RefundPayment>(delivery.Body.Span)!;
-        Assert.True(payment.Services.GetRequiredService<PaymentService.PaymentLedger>().Refund(command));
+        using var scope = payment.Services.CreateScope();
+        Assert.True(scope.ServiceProvider.GetRequiredService<PaymentService.Services.PaymentProcessingService>().Refund(command));
         // Closing the channel after the local commit, before basic.ack, forces RabbitMQ redelivery.
     }
 

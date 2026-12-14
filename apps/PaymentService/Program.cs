@@ -1,4 +1,8 @@
 using Festival.Messaging;
+using Festival.Storage;
+using Microsoft.EntityFrameworkCore;
+using PaymentService.Persistence;
+using PaymentService.Services;
 
 namespace PaymentService;
 
@@ -16,16 +20,20 @@ public static class Program
         configure?.Invoke(builder);
         builder.Services.AddControllers();
         builder.Services.AddSingleton<PaymentQueue>();
-        builder.Services.AddSingleton<PaymentLedger>();
+        var connection = FestivalDbContext.ConnectionString(builder.Configuration["DatabasePath"] ?? "PaymentDatabase.db");
+        builder.Services.AddDbContext<PaymentDbContext>(options => options.UseSqlite(connection));
+        builder.Services.AddScoped<PaymentRepository>();
+        builder.Services.AddScoped<PaymentProcessingService>();
         var publish = builder.Configuration.GetValue("AutomaticDelivery", true);
-        builder.Services.AddPublisher<PaymentSucceeded>(sp => sp.GetRequiredService<PaymentLedger>().PendingDispatch(),
-            (sp, id) => sp.GetRequiredService<PaymentLedger>().MarkDispatched(id), publish);
-        builder.Services.AddPublisher<PaymentRefunded>(sp => sp.GetRequiredService<PaymentLedger>().PendingRefundEvents(),
-            (sp, id) => sp.GetRequiredService<PaymentLedger>().MarkRefundEventDispatched(id), publish);
-        builder.Services.AddConsumer<RefundPayment>((sp, message) => sp.GetRequiredService<PaymentLedger>().Refund(message),
+        builder.Services.AddPublisher<PaymentSucceeded>(sp => sp.GetRequiredService<PaymentRepository>().PendingConfirmations(),
+            (sp, id) => sp.GetRequiredService<PaymentRepository>().MarkConfirmationDispatched(id), publish);
+        builder.Services.AddPublisher<PaymentRefunded>(sp => sp.GetRequiredService<PaymentRepository>().PendingRefundEvents(),
+            (sp, id) => sp.GetRequiredService<PaymentRepository>().MarkRefundDispatched(id), publish);
+        builder.Services.AddConsumer<RefundPayment>((sp, command) => sp.GetRequiredService<PaymentProcessingService>().Refund(command),
             builder.Configuration.GetValue("AutomaticConsumption", true));
         var app = builder.Build();
-        app.Services.GetRequiredService<PaymentLedger>().Initialize();
+        using (var scope = app.Services.CreateScope())
+            scope.ServiceProvider.GetRequiredService<PaymentDbContext>().Database.Migrate();
         app.MapControllers();
         return app;
     }
