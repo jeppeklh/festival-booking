@@ -24,14 +24,25 @@ flowchart LR
     Payments -->|lokal transaktion| Pdb
 ```
 
+## Fra HTTP-kald til database
+
+| Kald | Controller | Serviceklasse | Repository og EF Core |
+| --- | --- | --- | --- |
+| `POST /reservations` | [ReservationsController](../apps/BookingService/Controllers/ReservationsController.cs) validerer kundens input og svarer med 201 eller 409 ved et gyldigt forsøg. | [ReservationService.Reserve](../apps/BookingService/Services/ReservationService.cs) udløber gamle reservationer, genkender gentagne forsøg og sætter fristen for den sidste billet. | [ReservationRepository](../apps/BookingService/Persistence/ReservationRepository.cs) læser og gemmer reservationen gennem [BookingDbContext](../apps/BookingService/Persistence/BookingDbContext.cs). |
+| `POST /payments` | [PaymentsController](../apps/PaymentService/Controllers/PaymentsController.cs) tager imod reservations-ID’et. | [PaymentProcessingService.Charge](../apps/PaymentService/Services/PaymentProcessingService.cs) registrerer billetprisen én gang og returnerer den oprindelige betaling ved gentagelse. | [PaymentRepository](../apps/PaymentService/Persistence/PaymentRepository.cs) læser og gemmer betalingen gennem [PaymentDbContext](../apps/PaymentService/Persistence/PaymentDbContext.cs). |
+
+HTTP-kontrakterne ligger i [bookings DTO’er](../apps/BookingService/Contracts) og [betalings DTO’er](../apps/PaymentService/Contracts). EF Core mapper [reservationen](../apps/BookingService/Persistence/Entities/Reservation.cs) og [betalings- og refusionsposterne](../apps/PaymentService/Persistence/Entities) til hver services egne SQLite-tabeller. Hvert HTTP-kald får sin egen DbContext. En RabbitMQ-consumer opretter tilsvarende et scope pr. besked, mens en publisher afslutter sit databaseopslag, inden den venter på brokerens kvittering.
+
+Publisherne læser op til 100 ventende beskeder i indsættelsesrækkefølge. De to batchopslag bruger EF Cores SQL-forespørgsler til at sortere på den eksisterende SQLite-`rowid`. Reservation, betaling og refundering bruger LINQ og EF Cores ændringssporing.
+
 ## Hvilke beslutninger ejer hver service?
 
 | Beslutning | Ansvar og begrundelse | Konkret mekanisme |
 | --- | --- | --- |
-| Hvem har den sidste plads? | Booking ejer både fristen og tildelingen. Kun én kunde kan have en aktiv reservation eller en bekræftet billet på pladsen. | [ReservationStore](../apps/BookingService/ReservationStore.cs) udløber gamle reservationer og forsøger tildeling i samme SQLite-skrivetransaktion. Et unikt, filtreret indeks beskytter pladsen ved samtidige forsøg. |
+| Hvem har den sidste plads? | Booking ejer både fristen og tildelingen. Kun én kunde kan have en aktiv reservation eller en bekræftet billet på pladsen. | [ReservationService](../apps/BookingService/Services/ReservationService.cs) udløber gamle reservationer og forsøger tildeling i samme SQLite-skrivetransaktion. Et unikt, filtreret indeks beskytter pladsen ved samtidige forsøg. |
 | Hvilken frist gælder? | Den annoncerede frist er fem minutter. Booking gemmer den endelige frigivelsestid for hver reservation. | Fra og med frigivelsestiden udløber reservationen ved næste statusopslag, reservationsforsøg eller bekræftelse. Ingen køber afhænger af en periodisk oprydnings timing. |
-| Hvad betyder et forsinket svar? | Booking orkestrerer. En aktiv reservation kan bekræftes. For en udløbet reservation gemmes RefundPending og en refusionskommando atomisk. | Reservations-ID knytter svaret til det oprindelige køb. [ReservationSaga](../apps/BookingService/ReservationSaga.cs) beder om refundering med betalings-ID’et og afslutter først ved PaymentRefunded med begge matchende ID’er. |
-| Er pengene tilbagebetalt? | PaymentService ejer både det oprindelige træk og kompensationen. Derfor måles den økonomiske effekt her. | [PaymentLedger](../apps/PaymentService/PaymentLedger.cs) registrerer ét træk pr. reservation, simuleret til 500 kr., og højst én fuld refundering pr. betalings-ID. Den unikke refusionspost er selve tilbagebetalingen i modellen. |
+| Hvad betyder et forsinket svar? | Booking orkestrerer. En aktiv reservation kan bekræftes. For en udløbet reservation gemmes RefundPending og en refusionskommando atomisk. | Reservations-ID knytter svaret til det oprindelige køb. [ReservationSaga](../apps/BookingService/Messaging/ReservationSaga.cs) beder om refundering med betalings-ID’et og afslutter først ved PaymentRefunded med begge matchende ID’er. |
+| Er pengene tilbagebetalt? | PaymentService ejer både det oprindelige træk og kompensationen. Derfor måles den økonomiske effekt her. | [PaymentProcessingService](../apps/PaymentService/Services/PaymentProcessingService.cs) registrerer ét træk pr. reservation, simuleret til 500 kr., og højst én fuld refundering pr. betalings-ID. Den unikke refusionspost er selve tilbagebetalingen i modellen. |
 
 ## Levering og genoptagelse
 
@@ -43,13 +54,13 @@ Kundens `POST /payments` er synkront. PaymentService svarer, så snart det simul
 | `RefundPayment` (command) | Booking → betaling | Betaling kontrollerer begge ID’er og gemmer refusionsposten og `PaymentRefunded` i én lokal transaktion. |
 | `PaymentRefunded` (event) | Betaling → booking | Booking afslutter den matchende reservation som `Refunded`. En dublet for samme afsluttede refundering kvitteres igen. |
 
-**Transactional outbox.** Betalingsposten indeholder selv afsendelsesstatus for `PaymentSucceeded`. Hver service har desuden sin egen [refusionsoutbox](../shared/RefundOutbox.cs) i sin SQLite-database. En [publisher](../shared/Messaging/OutboxPublisher.cs) publicerer beskeden persistent til dens holdbare kø med mandatory routing. Først efter en publisher confirm markerer den posten som afsendt. Hvis processen går ned imellem de to trin, kan beskeden blive publiceret igen. Den samme outboxpost og tilbagebetaling identificeres med betalings-ID’et.
+**Transactional outbox.** Betalingsposten indeholder selv afsendelsesstatus for `PaymentSucceeded`. Hver service har desuden sin egen [refusionsoutbox](../shared/Storage/RefundOutboxEntry.cs) i sin SQLite-database. En [publisher](../shared/Messaging/OutboxPublisher.cs) publicerer beskeden persistent til dens holdbare kø med mandatory routing. Først efter en publisher confirm markerer den posten som afsendt. Hvis processen går ned imellem de to trin, kan beskeden blive publiceret igen. Den samme outboxpost og tilbagebetaling identificeres med betalings-ID’et.
 
 **Genlevering.** [Consumeren](../shared/Messaging/MessageConsumer.cs) kvitterer efter sin egen lokale behandling. En lukket kanal før ack giver RabbitMQ mulighed for at genlevere. Ved genlevering af `RefundPayment` bruger betaling samme ID, så refusionen får én økonomisk effekt. Ugyldig beskedtype, JSON, tomme ID’er eller en forkert sammenknytning af reservation og betaling afvises til den pågældende køs `.rejected`-kø.
 
 **Tidsmæssig kobling.** Booking kan gå videre til næste køber, når `RefundPending` og kommandoen er gemt. PaymentService kan betale tilbage senere. Kunden kan i mellemtiden se `RefundPending`, også hvis pengene allerede er refunderet, og hændelsen stadig venter. Reservationsreglen bruger bookingservicens behandlingstid. Hændelserne indeholder reservations-ID og betalings-ID.
 
-**Eksisterende databaser.** HTTP-feltet `confirmationDispatched` viser, at betaling har afsluttet afsendelsen af betalingsbekræftelsen. Ved opstart opretter booking en manglende outboxpost for ældre reservationer i `RefundPending`. Hvis en ældre version allerede har registreret tilbagebetalingen, kan PaymentService ved behandling af kommandoen gemme den manglende hændelse uden et nyt træk på refusionsregistret. Opgradér de to services sammen, så begge forstår de nye beskeder.
+**Eksisterende databaser.** Ved opstart anvender hver service sine EF Core-migrationer. Den første migration kan overtage en eksisterende SQLite-database med de oprindelige tabelnavne, ID’er og tidsstempler. HTTP-feltet `confirmationDispatched` viser, at betaling har afsluttet afsendelsen af betalingsbekræftelsen. Ved opstart opretter booking en manglende outboxpost for ældre reservationer i `RefundPending`. Hvis en ældre version allerede har registreret tilbagebetalingen, kan PaymentService ved behandling af kommandoen gemme den manglende hændelse uden et nyt træk på refusionsregistret. Opgradér de to services sammen, så begge forstår de nye beskeder.
 
 ## Hvilke alternativer blev overvejet?
 
