@@ -18,11 +18,11 @@ public static class Program
         builder.Services.AddSingleton<PaymentQueue>();
         builder.Services.AddSingleton<PaymentLedger>();
         var publish = builder.Configuration.GetValue("AutomaticDelivery", true);
-        builder.Services.AddPublisher<PaymentSucceeded>(sp => sp.GetRequiredService<PaymentLedger>().PendingDispatch,
-            sp => sp.GetRequiredService<PaymentLedger>().MarkDispatched, publish);
-        builder.Services.AddPublisher<PaymentRefunded>(sp => sp.GetRequiredService<PaymentLedger>().PendingRefundEvents,
-            sp => sp.GetRequiredService<PaymentLedger>().MarkRefundEventDispatched, publish);
-        builder.Services.AddConsumer<RefundPayment>(sp => sp.GetRequiredService<PaymentLedger>().Refund,
+        builder.Services.AddPublisher<PaymentSucceeded>(sp => sp.GetRequiredService<PaymentLedger>().PendingDispatch(),
+            (sp, id) => sp.GetRequiredService<PaymentLedger>().MarkDispatched(id), publish);
+        builder.Services.AddPublisher<PaymentRefunded>(sp => sp.GetRequiredService<PaymentLedger>().PendingRefundEvents(),
+            (sp, id) => sp.GetRequiredService<PaymentLedger>().MarkRefundEventDispatched(id), publish);
+        builder.Services.AddConsumer<RefundPayment>((sp, message) => sp.GetRequiredService<PaymentLedger>().Refund(message),
             builder.Configuration.GetValue("AutomaticConsumption", true));
         var app = builder.Build();
         app.Services.GetRequiredService<PaymentLedger>().Initialize();

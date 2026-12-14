@@ -22,10 +22,10 @@ public static class Program
         builder.Services.AddSingleton<ReservationSaga>();
         builder.Services.AddSingleton<PaymentQueue>();
         var consume = builder.Configuration.GetValue("AutomaticConsumption", true);
-        builder.Services.AddConsumer<PaymentSucceeded>(sp => sp.GetRequiredService<ReservationSaga>().Handle, consume);
-        builder.Services.AddConsumer<PaymentRefunded>(sp => sp.GetRequiredService<ReservationSaga>().Handle, consume);
-        builder.Services.AddPublisher<RefundPayment>(sp => sp.GetRequiredService<ReservationStore>().PendingRefunds,
-            sp => sp.GetRequiredService<ReservationStore>().MarkRefundDispatched, builder.Configuration.GetValue("AutomaticDelivery", true));
+        builder.Services.AddConsumer<PaymentSucceeded>((sp, message) => sp.GetRequiredService<ReservationSaga>().Handle(message), consume);
+        builder.Services.AddConsumer<PaymentRefunded>((sp, message) => sp.GetRequiredService<ReservationSaga>().Handle(message), consume);
+        builder.Services.AddPublisher<RefundPayment>(sp => sp.GetRequiredService<ReservationStore>().PendingRefunds(),
+            (sp, id) => sp.GetRequiredService<ReservationStore>().MarkRefundDispatched(id), builder.Configuration.GetValue("AutomaticDelivery", true));
         var app = builder.Build();
         app.Services.GetRequiredService<ReservationStore>().Initialize();
         app.MapControllers();

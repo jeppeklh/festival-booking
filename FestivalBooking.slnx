@@ -5,4 +5,5 @@
   </Folder>
   <Project Path="tests/FestivalBooking.Tests/FestivalBooking.Tests.csproj" />
   <Project Path="shared/Messaging/Festival.Messaging.csproj" />
+  <Project Path="shared/Storage/Festival.Storage.csproj" />
 </Solution>
