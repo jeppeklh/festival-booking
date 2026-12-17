@@ -4,7 +4,6 @@ using BookingService.Services;
 using Festival.Messaging;
 using Festival.Storage;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace BookingService;
@@ -34,15 +33,7 @@ public static class Program
         builder.Services.AddScoped<ReservationSaga>();
         builder.Services.AddSingleton<PaymentQueue>();
         var consume = builder.Configuration.GetValue("AutomaticConsumption", true);
-        var demoEnabled = builder.Configuration.GetValue<bool>("DemoEnabled");
-        if (demoEnabled) builder.Services.AddMemoryCache();
-        builder.Services.AddConsumer<PaymentSucceeded>(async (sp, message, ct) =>
-        {
-            // Wait before opening the reservation transaction or acknowledging the delivery.
-            if (demoEnabled && sp.GetRequiredService<IMemoryCache>().Get(message.ReservationId) is Task delay)
-                await delay.WaitAsync(ct);
-            return sp.GetRequiredService<ReservationSaga>().Handle(message);
-        }, consume);
+        builder.Services.AddConsumer<PaymentSucceeded>((sp, message) => sp.GetRequiredService<ReservationSaga>().Handle(message), consume);
         builder.Services.AddConsumer<PaymentRefunded>((sp, message) => sp.GetRequiredService<ReservationSaga>().Handle(message), consume);
         builder.Services.AddPublisher<RefundPayment>(sp => sp.GetRequiredService<ReservationRepository>().PendingRefunds(),
             (sp, id) => sp.GetRequiredService<ReservationRepository>().MarkRefundDispatched(id), builder.Configuration.GetValue("AutomaticDelivery", true));
@@ -53,16 +44,11 @@ public static class Program
         app.UseSwaggerUI(options => options.DocumentTitle = "BookingService · Swagger UI");
         app.MapGet("/", () => Results.Redirect("/swagger/index.html")).ExcludeFromDescription();
         app.MapControllers();
-        if (demoEnabled)
+        if (app.Configuration.GetValue<bool>("DemoEnabled"))
         {
-            app.MapPost("/demo/reservations", (ReservationService service, IMemoryCache cache, bool delayConfirmation = false) =>
+            app.MapPost("/demo/reservations", (ReservationService service) =>
             {
                 var reservation = service.ReserveDemo();
-                if (delayConfirmation)
-                {
-                    var delay = TimeSpan.FromSeconds(10);
-                    cache.Set(reservation.Id, Task.Delay(delay), delay);
-                }
                 return Results.Created($"/reservations/{reservation.Id}", new { reservation.Id });
             });
         }

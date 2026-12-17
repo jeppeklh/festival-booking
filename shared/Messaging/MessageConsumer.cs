@@ -5,8 +5,7 @@ using RabbitMQ.Client.Events;
 
 namespace Festival.Messaging;
 
-public sealed class MessageConsumer<T>(PaymentQueue queue, Func<T, CancellationToken, Task<bool>> handle,
-    ILogger<MessageConsumer<T>> logger)
+public sealed class MessageConsumer<T>(PaymentQueue queue, Func<T, bool> handle, ILogger<MessageConsumer<T>> logger)
     : QueueWorker<T>(queue, logger) where T : PaymentMessage
 {
     protected override async Task Run(IChannel channel, CancellationToken ct)
@@ -49,7 +48,7 @@ public sealed class MessageConsumer<T>(PaymentQueue queue, Func<T, CancellationT
             return;
         }
 
-        if (!await handle(message, ct))
+        if (!handle(message))
         {
             logger.LogWarning("Rejected {Type} for reservation {ReservationId}, payment {PaymentId}",
                 type, message.ReservationId, message.PaymentId);
