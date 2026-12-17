@@ -1,101 +1,56 @@
-"""Run one purchase in an isolated Docker Compose project."""
+"""Send purchases to the running FestivalBooking APIs."""
 
-import base64
-from datetime import datetime
 import json
-from pathlib import Path
-import subprocess
-import sys
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-from uuid import uuid4
 
 
-PROJECT = "festival-demo-" + uuid4().hex[:10]
-QUEUE = "festival.booking.payment-succeeded"
+BOOKING = "http://localhost:5181"
+PAYMENT = "http://localhost:5182"
+QUEUE = "http://localhost:15672/#/queues/%2F/festival.booking.payment-succeeded"
 
 
-def compose(*args):
-    return subprocess.check_output(
-        ["docker", "compose", "--progress", "quiet", "-p", PROJECT,
-         "-f", "compose.yaml", "-f", "compose.demo.yaml", *args],
-        cwd=Path(__file__).resolve().parent, text=True,
-    ).strip()
-
-
-def request(url, body=None, headers=None):
-    data = json.dumps(body).encode() if body else None
-    req = Request(url, data, headers or {"Content-Type": "application/json"})
+def request(url, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = Request(url, data, {"Content-Type": "application/json"})
     with urlopen(req, timeout=5) as response:
         return json.load(response)
 
 
-def wait_for(read, expected):
+def wait_for_result(url, payment_id):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        try:
-            if read() == expected:
-                return
-        except (URLError, ConnectionError, TimeoutError):
-            pass  # The container may be running before the API accepts connections.
-        time.sleep(0.5)
-    raise TimeoutError(f"Ventede forgæves på {expected!r}")
-
-
-def pause(prompt):
-    if sys.stdin.isatty():
-        input(prompt)
-    else:
-        time.sleep(5)
+        status = request(url)
+        if status["state"] in ("Confirmed", "Refunded"):
+            if status["paymentId"] != payment_id:
+                raise RuntimeError("The reservation references a different payment.")
+            return status["state"]
+        time.sleep(0.25)
+    raise TimeoutError(f"Still waiting for confirmation at {url}")
 
 
 def run():
-    print("Starter BookingService, PaymentService og RabbitMQ…", flush=True)
-    compose("up", "-d", "--build", "--quiet-build", "--wait")
-    booking = "http://" + compose("port", "booking", "8080")
-    payment = "http://" + compose("port", "payment", "8080")
-    broker = "http://" + compose("port", "rabbitmq", "15672")
-    token = base64.b64encode(b"festival:festival").decode()
-
-    def ready():
-        return request(f"{broker}/api/queues/%2F/{QUEUE}",
-                       headers={"Authorization": f"Basic {token}"})["messages_ready"]
-
-    for api in (booking, payment):
-        wait_for(lambda: bool(request(api + "/swagger/v1/swagger.json")["paths"]), True)
-
-    purchase = {"reservationId": str(uuid4())}
-    reservation = request(booking + "/reservations", {**purchase, "customer": "Demo"})
-    print(f"1. Billetten er reserveret. BookingService viser {reservation['state']}.")
-    compose("stop", "booking")
-    receipt = request(payment + "/payments", purchase)
-    print("2. BookingService er stoppet. PaymentService har registreret betalingen.")
-    wait_for(ready, 1)
-    print(f"3. RabbitMQ viser Ready = 1. Betalingsbekræftelsen venter i køen.\n"
-          f"   {broker}/#/queues/%2F/{QUEUE}\n"
-          "   Log ind med festival som både brugernavn og adgangskode.")
-    release = datetime.fromisoformat(reservation["releaseAt"]).astimezone()
-    print(f"   Reservationen udløber kl. {release:%H:%M:%S}.")
-    pause("Tryk Enter for at starte BookingService igen… ")
-
-    compose("start", "booking")
-    booking = "http://" + compose("port", "booking", "8080")
-    status = f"{booking}/reservations/{reservation['id']}"
-    wait_for(lambda: request(status)["state"] in ("Confirmed", "Refunded"), True)
-    wait_for(ready, 0)
-    state = request(status)["state"]
-    refunds = request(f"{payment}/payments/{receipt['id']}")["refundCount"]
-    print(f"4. RabbitMQ viser Ready = 0. BookingService viser {state}. "
-          f"Antal tilbagebetalinger: {refunds}.")
-    print(f"   {status}")
-    pause("Tryk Enter for at afslutte demoen… ")
+    print(f"RabbitMQ  {QUEUE}\n")
+    print(f" #  {'Reservation ID':36}  Status")
+    print("─" * 70)
+    for number in range(1, 6):
+        reservation_id = request(f"{BOOKING}/demo/reservations", {})["id"]
+        url = f"{BOOKING}/reservations/{reservation_id}"
+        initial = request(url)["state"]
+        print(f"{number:2}  {reservation_id}  {initial} → ", end="", flush=True)
+        receipt = request(f"{PAYMENT}/payments", {"reservationId": reservation_id})
+        print(wait_for_result(url, receipt["id"]), flush=True)
 
 
 if __name__ == "__main__":
     try:
         run()
+    except HTTPError as error:
+        raise SystemExit(f"HTTP {error.code} at {error.url}. Check the running API version.")
+    except (URLError, ConnectionError):
+        raise SystemExit("API unavailable. Start the project with docker compose up --build -d.")
+    except (TimeoutError, RuntimeError) as error:
+        raise SystemExit(str(error))
     except KeyboardInterrupt:
-        print()
-    finally:
-        compose("down", "--volumes", "--rmi", "local")
+        raise SystemExit(130)

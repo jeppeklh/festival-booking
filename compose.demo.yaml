@@ -1,8 +1,0 @@
-# Give the demo its own local ports, even when the regular stack is running.
-services:
-  booking:
-    ports: !override ["127.0.0.1::8080"]
-  payment:
-    ports: !override ["127.0.0.1::8080"]
-  rabbitmq:
-    ports: !override ["127.0.0.1::15672"]
