@@ -6,17 +6,7 @@ BookingService kan frigive billetten ved fristens udløb eller forlænge reserva
 
 [Arkitektur](docs/arkitektur.md) · [Testresultater](docs/resultater.md) · [BookingService](apps/BookingService/) · [PaymentService](apps/PaymentService/) · [Integrationstests](tests/FestivalBooking.Tests/)
 
-## Automatisk demo
-
-Demoen starter sit eget miljø, reserverer en billet og betaler for den. Kræver Python 3 og Docker Compose 2.24.4 eller nyere.
-
-```sh
-python3 demo.py
-```
-
-Åbn RabbitMQ-linket i terminalen. Tryk Enter i terminalen for at starte BookingService igen og se resultatet.
-
-## Book selv i Swagger UI
+## Start projektet
 
 ```sh
 docker compose up --build -d
@@ -24,23 +14,23 @@ docker compose up --build -d
 
 | Service | Adresse |
 | --- | --- |
-| BookingService | [http://localhost:5181/swagger](http://localhost:5181/swagger) |
-| PaymentService | [http://localhost:5182/swagger](http://localhost:5182/swagger) |
-| RabbitMQ Management | [http://localhost:15672](http://localhost:15672) |
-
-1. **Reservér** i BookingService med `POST /reservations`. Brug et nyt UUID som `reservationId`. Vent på `201 Created`.
-2. **Betal** i PaymentService med `POST /payments` og samme `reservationId`.
-3. **Se billetten** i BookingService med `GET /reservations/{id}` og reservationens ID.
+| BookingService · Swagger UI | [localhost:5181/swagger](http://localhost:5181/swagger) |
+| PaymentService · Swagger UI | [localhost:5182/swagger](http://localhost:5182/swagger) |
+| RabbitMQ Management | [localhost:15672](http://localhost:15672) |
 
 RabbitMQ bruger `festival` som både brugernavn og adgangskode.
 
-Som standard frigiver BookingService billetten efter fem minutter. Med denne kommando gælder nye reservationer i syv minutter.
-
-```sh
-GraceMinutes=2 docker compose up --build -d
-```
+`GraceMinutes=2 docker compose up -d` forlænger nye reservationer fra fem til syv minutter.
 
 Stop projektet med `docker compose down`.
+
+## Demo
+
+```sh
+python3 demo.py
+```
+
+Hver kørsel gennemfører fem køb med separate demobilletter. Følg trafikken under **Message rates** i [RabbitMQ](http://localhost:15672/#/queues/%2F/festival.booking.payment-succeeded).
 
 ## Kør testene
 
