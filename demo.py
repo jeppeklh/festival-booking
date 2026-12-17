@@ -1,8 +1,10 @@
-"""Generate demo purchases against the running FestivalBooking APIs."""
+"""Send purchases to the running APIs and pause BookingService during payment."""
 
 from collections import Counter
 import json
+from pathlib import Path
 import signal
+import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
@@ -12,16 +14,26 @@ from urllib.request import Request, urlopen
 BOOKING = "http://localhost:5181"
 PAYMENT = "http://localhost:5182"
 QUEUE = "http://localhost:15672/#/queues/%2F/festival.booking.payment-succeeded"
-
-# Give the queue time to drain between delayed confirmations.
-DELAY_EVERY = 16
-MAX_PENDING = 15
+BATCH_SIZE = 5
+PAUSE_SECONDS = 10
 
 
-def request(url, body=None):
+def compose(*args):
+    # Ctrl+C must not interrupt Docker while it pauses or resumes the container.
+    result = subprocess.run(
+        ["docker", "compose", "--progress", "quiet", *args],
+        cwd=Path(__file__).resolve().parent, start_new_session=True,
+        text=True, capture_output=True,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"docker compose {args[0]} failed")
+    return result.stdout.splitlines()
+
+
+def request(url, body=None, timeout=5):
     data = json.dumps(body).encode() if body is not None else None
     req = Request(url, data, {"Content-Type": "application/json"})
-    with urlopen(req, timeout=5) as response:
+    with urlopen(req, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -36,39 +48,21 @@ def refresh(pending, totals):
         del pending[reservation_id]
 
 
-def display(totals, pending, redraw):
+def display(totals, pending, service, *, first=False):
     rows = [
+        ("BookingService", service),
         ("Reservations created", totals["reservations"]),
         ("Payments completed", totals["payments"]),
         ("Paid, awaiting confirmation", len(pending)),
         ("Tickets confirmed", totals["Confirmed"]),
         ("Payments refunded", totals["Refunded"]),
     ]
-    if redraw and sys.stdout.isatty():
+    if sys.stdout.isatty() and not first:
         print(f"\033[{len(rows)}A", end="")
-    print("\n".join(f"  {name:<30}{count:>8}" for name, count in rows), flush=True)
+    print("\n".join(f"  {name:<30}{value:>12}" for name, value in rows), flush=True)
 
 
 def run():
-    print(f"""FestivalBooking — Delayed payment confirmations
-
-Some payment confirmations are delayed. Customers have paid,
-but they are still waiting for their tickets.
-
-RabbitMQ
-{QUEUE}
-
-Watch Ready rise as confirmations queue up, then fall as tickets are confirmed.
-
-Message rates
-  Publish               PaymentService sends confirmations
-  Deliver (manual ack)  RabbitMQ delivers them to BookingService
-  Consumer ack          BookingService acknowledges each confirmation
-
-Ctrl+C to stop
-────────────────────────────────────────""")
-
-    # Finish any HTTP request in progress before stopping.
     stopping = False
 
     def stop(signum, frame):
@@ -76,27 +70,77 @@ Ctrl+C to stop
         stopping = True
 
     signal.signal(signal.SIGINT, stop)
-    pending = {}
-    totals = Counter()
-    next_purchase = 0
-    last_display = None
-    while not stopping:
-        now = time.monotonic()
-        if now >= next_purchase and len(pending) < MAX_PENDING:
-            delay = totals["reservations"] % DELAY_EVERY == 0
-            path = "/demo/reservations" + ("?delayConfirmation=true" if delay else "")
-            reservation_id = request(BOOKING + path, {})["id"]
-            totals["reservations"] += 1
-            receipt = request(f"{PAYMENT}/payments", {"reservationId": reservation_id})
-            totals["payments"] += 1
-            pending[reservation_id] = receipt["id"]
-            next_purchase = now + 1
+    signal.signal(signal.SIGTERM, stop)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, stop)
+    running = compose("ps", "--status", "running", "--services")
+    if not {"booking", "payment", "rabbitmq"}.issubset(running):
+        raise SystemExit("Start the project first: docker compose up --build -d")
 
-        refresh(pending, totals)
-        if totals != last_display:
-            display(totals, pending, last_display is not None)
-            last_display = totals.copy()
-        time.sleep(0.5)
+    print(f"""FestivalBooking — Delayed payment confirmations
+
+BookingService pauses for {PAUSE_SECONDS} seconds. Customers pay during the pause,
+but their tickets stay unconfirmed until BookingService resumes.
+
+{QUEUE}
+
+  Ready         Confirmations waiting in the queue
+  Unacked       Delivered but not yet acknowledged
+  Consumer ack  BookingService acknowledges processed messages
+
+Ctrl+C to stop
+────────────────────────────────────────────""")
+
+    totals = Counter()
+    pending = {}
+    display(totals, pending, "Running", first=True)
+    while not stopping:
+        reservations = []
+        for _ in range(BATCH_SIZE):
+            if stopping:
+                return
+            reservations.append(request(f"{BOOKING}/demo/reservations", {})["id"])
+            totals["reservations"] += 1
+
+        if stopping:
+            return
+        compose("pause", "booking")
+        try:
+            resume_at = time.monotonic() + PAUSE_SECONDS
+            display(totals, pending, "Paused")
+            for reservation_id in reservations:
+                remaining = resume_at - time.monotonic()
+                if stopping or remaining <= 0:
+                    break
+                receipt = request(f"{PAYMENT}/payments", {"reservationId": reservation_id},
+                                  timeout=min(remaining, 5))
+                totals["payments"] += 1
+                pending[reservation_id] = receipt["id"]
+                display(totals, pending, "Paused")
+            while not stopping and time.monotonic() < resume_at:
+                time.sleep(0.2)
+        finally:
+            try:
+                compose("unpause", "booking")
+            except RuntimeError as error:
+                raise RuntimeError("Could not resume BookingService. Run docker compose unpause booking.") from error
+
+        display(totals, pending, "Running")
+        # Leave time to see the queue drain before starting the next batch.
+        resumed = time.monotonic()
+        while pending:
+            elapsed = time.monotonic() - resumed
+            if stopping and elapsed > 2:
+                return
+            if elapsed > 30:
+                raise TimeoutError("Still waiting for ticket confirmations.")
+            previous = len(pending)
+            refresh(pending, totals)
+            if len(pending) != previous:
+                display(totals, pending, "Running")
+            time.sleep(0.25)
+        while not stopping and time.monotonic() - resumed < 10:
+            time.sleep(0.25)
 
 
 if __name__ == "__main__":
@@ -104,6 +148,8 @@ if __name__ == "__main__":
         run()
     except HTTPError as error:
         raise SystemExit(f"HTTP {error.code} at {error.url}. Run docker compose up --build -d.")
+    except FileNotFoundError:
+        raise SystemExit("Docker Compose is required.")
     except (URLError, ConnectionError):
         raise SystemExit("API unavailable. Start the project with docker compose up --build -d.")
     except (TimeoutError, RuntimeError) as error:

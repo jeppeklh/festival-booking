@@ -30,9 +30,9 @@ Stop projektet med `docker compose down`.
 python3 demo.py
 ```
 
-Demoen forsinker udvalgte betalingsbekræftelser i op til ti sekunder. I [RabbitMQ](http://localhost:15672/#/queues/%2F/festival.booking.payment-succeeded) viser **Ready**, hvor mange beskeder der venter. Under **Message rates** viser **Consumer ack**, hvor hurtigt BookingService kvitterer for dem.
+Demoen reserverer fem demobilletter og sætter hele BookingService på pause i ti sekunder, mens kunderne betaler. Følg **Ready** og **Unacked** i [RabbitMQ](http://localhost:15672/#/queues/%2F/festival.booking.payment-succeeded), indtil BookingService igen behandler betalingsbekræftelserne.
 
-Stop demoen med `Ctrl+C`.
+Forløbet gentages, indtil du trykker `Ctrl+C`.
 
 ## Kør testene
 
