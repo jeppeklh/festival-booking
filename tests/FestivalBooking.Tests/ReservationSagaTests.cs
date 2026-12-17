@@ -111,6 +111,25 @@ public sealed class ReservationSagaTests(ITestOutputHelper output, BrokerFixture
     }
 
     [Fact]
+    public async Task DelayedDemoConfirmationLeavesThePaidReservationWaiting()
+    {
+        await using var scenario = await FestivalScenario.Start(0, broker.Uri);
+        using var response = await scenario.Booking.PostAsync("/demo/reservations?delayConfirmation=true", null);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var id = (await response.Content.ReadFromJsonAsync<BookingView>())!.Id;
+        var payment = await scenario.Charge(id);
+
+        var confirmation = scenario.ConfirmCharge(payment);
+        await Task.WhenAny(confirmation, Task.Delay(TimeSpan.FromSeconds(1)));
+        Assert.True((await scenario.Ledger(payment)).ConfirmationDispatched);
+        Assert.Equal("AwaitingPayment", (await scenario.Status(id)).State);
+
+        await confirmation.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal("Confirmed", (await scenario.Status(id)).State);
+        Assert.Equal(0, (await scenario.Ledger(payment)).RefundCount);
+    }
+
+    [Fact]
     public async Task DemoPurchasesCanRepeatWithoutTakingTheLastTicket()
     {
         await using var scenario = await FestivalScenario.Start(0, broker.Uri);

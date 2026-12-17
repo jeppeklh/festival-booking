@@ -6,12 +6,16 @@ namespace Festival.Messaging;
 public static class MessagingRegistration
 {
     public static void AddConsumer<T>(this IServiceCollection services, Func<IServiceProvider, T, bool> handle,
-        bool runWorker) where T : PaymentMessage
+        bool runWorker) where T : PaymentMessage =>
+        services.AddConsumer<T>((sp, message, _) => Task.FromResult(handle(sp, message)), runWorker);
+
+    public static void AddConsumer<T>(this IServiceCollection services,
+        Func<IServiceProvider, T, CancellationToken, Task<bool>> handle, bool runWorker) where T : PaymentMessage
     {
-        services.AddSingleton(sp => new MessageConsumer<T>(sp.GetRequiredService<PaymentQueue>(), message =>
+        services.AddSingleton(sp => new MessageConsumer<T>(sp.GetRequiredService<PaymentQueue>(), async (message, ct) =>
         {
             using var scope = sp.CreateScope();
-            return handle(scope.ServiceProvider, message);
+            return await handle(scope.ServiceProvider, message, ct);
         }, sp.GetRequiredService<ILogger<MessageConsumer<T>>>()));
         if (runWorker) services.AddHostedService(sp => sp.GetRequiredService<MessageConsumer<T>>());
     }
