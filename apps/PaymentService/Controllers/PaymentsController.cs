@@ -9,6 +9,8 @@ namespace PaymentService.Controllers;
 public sealed class PaymentsController(PaymentProcessingService service) : ControllerBase
 {
     [HttpPost]
+    [ProducesResponseType<PaymentResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public ActionResult<PaymentResponse> Charge(ChargeRequest request)
     {
         if (request.ReservationId == Guid.Empty) return BadRequest();
@@ -17,5 +19,7 @@ public sealed class PaymentsController(PaymentProcessingService service) : Contr
     }
 
     [HttpGet("{id:guid}")]
+    [ProducesResponseType<PaymentResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public ActionResult<PaymentResponse> Get(Guid id) => service.Get(id) is { } payment ? Ok(payment) : NotFound();
 }

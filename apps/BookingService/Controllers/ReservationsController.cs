@@ -9,6 +9,9 @@ namespace BookingService.Controllers;
 public sealed class ReservationsController(ReservationService service) : ControllerBase
 {
     [HttpPost]
+    [ProducesResponseType<ReservationResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public ActionResult<ReservationResponse> Reserve(ReserveRequest request)
     {
         if (request.ReservationId == Guid.Empty || string.IsNullOrWhiteSpace(request.Customer))
@@ -19,5 +22,7 @@ public sealed class ReservationsController(ReservationService service) : Control
     }
 
     [HttpGet("{id:guid}")]
+    [ProducesResponseType<ReservationResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public ActionResult<ReservationResponse> Get(Guid id) => service.Get(id) is { } result ? Ok(result) : NotFound();
 }

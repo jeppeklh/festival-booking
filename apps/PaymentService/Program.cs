@@ -18,6 +18,7 @@ public static class Program
             ApplicationName = typeof(Program).Assembly.GetName().Name
         });
         configure?.Invoke(builder);
+        builder.Services.AddSwaggerGen();
         builder.Services.AddControllers();
         builder.Services.AddSingleton<PaymentQueue>();
         var connection = FestivalDbContext.ConnectionString(builder.Configuration["DatabasePath"] ?? "PaymentDatabase.db");
@@ -34,6 +35,9 @@ public static class Program
         var app = builder.Build();
         using (var scope = app.Services.CreateScope())
             scope.ServiceProvider.GetRequiredService<PaymentDbContext>().Database.Migrate();
+        app.UseSwagger();
+        app.UseSwaggerUI(options => options.DocumentTitle = "PaymentService · Swagger UI");
+        app.MapGet("/", () => Results.Redirect("/swagger/index.html")).ExcludeFromDescription();
         app.MapControllers();
         return app;
     }

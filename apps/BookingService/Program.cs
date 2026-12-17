@@ -20,6 +20,7 @@ public static class Program
             ApplicationName = typeof(Program).Assembly.GetName().Name
         });
         configure?.Invoke(builder);
+        builder.Services.AddSwaggerGen();
         builder.Services.AddControllers().AddJsonOptions(options =>
             options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
         builder.Services.TryAddSingleton(TimeProvider.System);
@@ -39,6 +40,9 @@ public static class Program
         var app = builder.Build();
         using (var scope = app.Services.CreateScope())
             scope.ServiceProvider.GetRequiredService<BookingDbContext>().Database.Migrate();
+        app.UseSwagger();
+        app.UseSwaggerUI(options => options.DocumentTitle = "BookingService · Swagger UI");
+        app.MapGet("/", () => Results.Redirect("/swagger/index.html")).ExcludeFromDescription();
         app.MapControllers();
         return app;
     }
