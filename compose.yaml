@@ -27,6 +27,7 @@ services:
       Urls: http://0.0.0.0:8080
       RabbitMQ__Uri: amqp://festival:festival@rabbitmq:5672
       DatabasePath: /data/BookingDatabase.db
+      DemoEnabled: "true"
       GraceMinutes: ${GraceMinutes:-0}
     ports:
       - "127.0.0.1:5181:8080"

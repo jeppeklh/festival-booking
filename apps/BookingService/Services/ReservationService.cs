@@ -11,7 +11,7 @@ public sealed class ReservationService(ReservationRepository repository, TimePro
     public ReservationResponse? Get(Guid id) => AtCurrentTime(_ =>
     {
         var reservation = repository.Find(id);
-        return reservation is { Ticket: LastTicket } ? Response(reservation) : null;
+        return reservation is { Ticket: >= LastTicket } ? Response(reservation) : null;
     });
 
     public ReservationResponse? Reserve(Guid id, string customer) => AtCurrentTime(now =>
@@ -21,21 +21,33 @@ public sealed class ReservationService(ReservationRepository repository, TimePro
             return existing.Ticket == LastTicket && existing.Customer == customer ? Response(existing) : null;
         if (repository.IsHeld(LastTicket)) return null;
 
+        return Create(id, customer, LastTicket, now);
+    });
+
+    public ReservationResponse ReserveDemo() => AtCurrentTime(now =>
+    {
+        // Allocate a separate ticket under the same write lock as the insert.
+        var ticket = Math.Max(LastTicket, repository.HighestTicket()) + 1;
+        return Create(Guid.NewGuid(), "Demo", ticket, now);
+    });
+
+    private ReservationResponse Create(Guid id, string customer, int ticket, DateTimeOffset now)
+    {
         var deadline = now.AddMinutes(5);
         var reservation = new Reservation
         {
-            Id = id, Customer = customer, Ticket = LastTicket,
+            Id = id, Customer = customer, Ticket = ticket,
             State = ReservationState.AwaitingPayment, Deadline = deadline,
             ReleaseAt = deadline.AddMinutes(policy.GraceMinutes)
         };
         repository.Add(reservation);
         return Response(reservation);
-    });
+    }
 
     public bool ApplyPayment(Guid reservationId, Guid paymentId) => AtCurrentTime(_ =>
     {
         var reservation = repository.Find(reservationId);
-        if (reservation is not { Ticket: LastTicket }) return false;
+        if (reservation is not { Ticket: >= LastTicket }) return false;
 
         if (reservation.State is ReservationState.AwaitingPayment or ReservationState.Expired &&
             !repository.HasPayment(paymentId))

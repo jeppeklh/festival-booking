@@ -11,6 +11,8 @@ public sealed class ReservationRepository(BookingDbContext db) : FestivalReposit
 
     public void Add(Reservation reservation) => db.Reservations.Add(reservation);
 
+    public int HighestTicket() => db.Reservations.Max(r => (int?)r.Ticket) ?? 0;
+
     public bool IsHeld(int ticket) => db.Reservations.Any(r => r.Ticket == ticket &&
         (r.State == ReservationState.AwaitingPayment || r.State == ReservationState.Confirmed));
 

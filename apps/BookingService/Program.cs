@@ -44,6 +44,14 @@ public static class Program
         app.UseSwaggerUI(options => options.DocumentTitle = "BookingService · Swagger UI");
         app.MapGet("/", () => Results.Redirect("/swagger/index.html")).ExcludeFromDescription();
         app.MapControllers();
+        if (app.Configuration.GetValue<bool>("DemoEnabled"))
+        {
+            app.MapPost("/demo/reservations", (ReservationService service) =>
+            {
+                var reservation = service.ReserveDemo();
+                return Results.Created($"/reservations/{reservation.Id}", new { reservation.Id });
+            });
+        }
         return app;
     }
 }

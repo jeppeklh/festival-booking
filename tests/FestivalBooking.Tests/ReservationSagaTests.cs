@@ -111,6 +111,32 @@ public sealed class ReservationSagaTests(ITestOutputHelper output, BrokerFixture
     }
 
     [Fact]
+    public async Task DemoPurchasesCanRepeatWithoutTakingTheLastTicket()
+    {
+        await using var scenario = await FestivalScenario.Start(0, broker.Uri);
+        async Task<Guid> BuyDemoTicket()
+        {
+            using var response = await scenario.Booking.PostAsync("/demo/reservations", null);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var id = (await response.Content.ReadFromJsonAsync<BookingView>())!.Id;
+            await scenario.Deliver(await scenario.Charge(id));
+            Assert.Equal("Confirmed", (await scenario.Status(id)).State);
+            return id;
+        }
+
+        var firstDemo = await BuyDemoTicket();
+        var lastTicket = await scenario.Reserve("Køber");
+        await scenario.Deliver(await scenario.Charge(lastTicket));
+        var secondDemo = await BuyDemoTicket();
+
+        Assert.NotEqual(firstDemo, secondDemo);
+        Assert.Equal("Confirmed", (await scenario.Status(firstDemo)).State);
+        Assert.Equal("Confirmed", (await scenario.Status(lastTicket)).State);
+        using var attempt = await scenario.Attempt(Guid.NewGuid(), "Ny køber");
+        Assert.Equal(HttpStatusCode.Conflict, attempt.StatusCode);
+    }
+
+    [Fact]
     public async Task ConcurrentCustomersCannotBothReserve()
     {
         await using var scenario = await FestivalScenario.Start(0, broker.Uri);

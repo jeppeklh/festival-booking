@@ -48,6 +48,7 @@ internal sealed class FestivalScenario : IAsyncDisposable
             b.Configuration["AutomaticConsumption"] = "false";
             b.Configuration["AutomaticDelivery"] = "false";
             b.Configuration["GraceMinutes"] = grace.ToString();
+            b.Configuration["DemoEnabled"] = "true";
             b.Configuration["DatabasePath"] = Path.Combine(directory.FullName, "BookingDatabase.db");
 
         });
